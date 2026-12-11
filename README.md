@@ -43,14 +43,6 @@ cd source_dev
 python z95_launcher.py
 ```
 
----
-
-## 📦 Standalone Release (Windows)
-For players who want the ready-to-play installer (including engines, remastered cutscenes, localized audio, and all 57 official maps), download the latest release package:
-* **[Download Z95: Expansion Kit v2.0 Setup (451.5 MB)](https://mega.nz)**
-
----
-
 ## 🙏 Credits & Acknowledgments
 * **Launcher, Map Generator, Editors & Localization Suite:** Rafael Favorito Miyahira
 * **Zod Engine (SDL 1.2 & SDL3 v0.5.2):** Mike Nigh, Bartosz Fenski (`fenio/zod`), and the open-source Zod community.
