@@ -1,0 +1,97 @@
+# 📖 HOW-TO: Setup From Scratch — Z95: Expansion Kit (v2.0)
+
+This guide explains how to set up **Z95: Expansion Kit - Collector's Edition (v2.0)** from scratch using the source code, where to download the open-source **Zod Engine SDL 1.2** and **SDL3** binaries, and how to organize your maps, videos, and audio files.
+
+---
+
+## 1. Prerequisites & Downloads
+
+### A. Python Environment & Tools
+1. **Python 3.12 (or newer):**
+   * Official website: [python.org/downloads/windows](https://python.org)
+   * ⚠️ **Important:** Check **"Add python.exe to PATH"** on the first screen of the installer before clicking *Install Now*.
+2. **Git for Windows** *(optional, for cloning via terminal)*:
+   * Official website: [https://git-scm.com](https://git-scm.com)
+3. **Inno Setup 6** *(optional, only if you want to build your own Windows `.exe` installer)*:
+   * Official website: [jrsoftware.org/isdl.php](https://jrsoftware.org)
+
+### B. Open-Source Engines (Dual-Engine)
+The launcher supports two independent **Zod Engine** builds:
+1. **Zod Engine Classic (SDL 1.2):**
+   * Official project: [sourceforge.net/projects/zod](https://sourceforge.net)
+   * Download the Windows build containing the classic executable, `assets/`, and `.map` files.
+2. **Zod Engine Modern (SDL3 v0.5.2 — `fenio/zod`):**
+   * Official repository: [https://github.com](https://github.com)
+   * Download the Windows 64-bit release archive (`zod-windows-x86_64.zip`).
+
+---
+
+## 2. Install Required Python Libraries
+
+Open **PowerShell** or **Command Prompt (CMD)** and run:
+
+```bash
+pip install customtkinter pygame pillow opencv-python imageio-ffmpeg
+```
+
+*(Optional: if you plan to compile the launcher into a standalone `.exe`, also install `pip install pyinstaller`.)*
+
+---
+
+## 3. Directory Setup & Engine Placement
+
+Clone this repository (or extract `Z95_Expansion_Kit_v2.0_SourceCode.zip`) into a working directory (e.g., `C:\Z95_Expansion_Kit\`) and place the external files in the exact paths expected by the launcher:
+
+1. **Zod Engine SDL 1.2 (Classic Engine):**
+   * Place the classic executable directly in the **root folder** renamed to:
+     `C:\Z95_Expansion_Kit\zod_engine.exe`
+   * Copy the original `assets\` and `maps\` folders into the root directory:
+     * `C:\Z95_Expansion_Kit\assets\`
+     * `C:\Z95_Expansion_Kit\maps\` *(official `.map` files)*
+
+2. **Zod Engine SDL3 v0.5.2 (Modern Engine):**
+   * Extract `zod-windows-x86_64` into `sdl3_engine\`, keeping this exact executable path:
+     `C:\Z95_Expansion_Kit\sdl3_engine\zod-windows-x86_64\zod.exe`
+   * *(Keep all SDL3 `.dll` files and its internal `assets\` subfolder inside `sdl3_engine\zod-windows-x86_64\`—the launcher automatically passes `ZOD_DATA` to share maps and settings.)*
+
+3. **Cutscenes (`CUTS\`) & Localized Audio (`assets\sounds_lang\`):**
+   * Original game videos and audio files are **not** distributed in this repository and **are the user's responsibility** (obtained from your own legal copy of *Z* / *Z95* or community packs).
+   * To enable cutscenes and localized robot voices in the launcher, place your files in the following folders:
+     * **Base Silent Videos (`.mp4`, `640x400`):** `C:\Z95_Expansion_Kit\CUTS\BASE\`
+     * **Cutscene Audio Tracks (`.ogg`):** `C:\Z95_Expansion_Kit\CUTS\EN\`, `CUTS\PT-BR\`, `CUTS\ES\`, `CUTS\DE\`, `CUTS\FR\`, `CUTS\IT\`, `CUTS\RU\`
+     * **In-Game Robot Voices (`.wav`):** `C:\Z95_Expansion_Kit\assets\sounds_lang\EN\` *(and other supported languages)*
+
+---
+
+## 4. Final Directory Tree
+
+```text
+C:\Z95_Expansion_Kit\
+├── zod_engine.exe                                 <-- Zod Engine SDL 1.2 executable
+├── default_settings.txt                           <-- Default balance rules (included)
+├── dos1996_settings.txt                           <-- MS-DOS 1996 balance rules (included)
+├── source_dev\                                    <-- Python source code (included)
+│   └── z95_launcher.py
+├── img\                                           <-- UI graphics & JSON layouts (included)
+├── themes\                                        <-- Launcher themes (included)
+├── sdl3_engine\
+│   └── zod-windows-x86_64\
+│       └── zod.exe                                <-- Zod Engine SDL3 v0.5.2 executable
+├── assets\                                        <-- Game sprites/sounds (user-provided)
+│   └── sounds_lang\<LANG>\                        <-- Localized robot voices .wav (optional)
+├── CUTS\                                          <-- Cutscenes (user-provided)
+│   ├── BASE\                                      <-- Silent .mp4 base videos
+│   └── <LANG>\                                    <-- Synchronized .ogg audio tracks
+└── maps\                                          <-- Battlefield .map files (user-provided)
+```
+
+---
+
+## 5. Launch the Application
+
+Navigate to `source_dev` and run the launcher:
+
+```bash
+cd C:\Z95_Expansion_Kit\source_dev
+python z95_launcher.py
+```
