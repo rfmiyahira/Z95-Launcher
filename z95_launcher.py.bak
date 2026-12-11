@@ -1,0 +1,2397 @@
+﻿import ctypes
+import sys as _sys
+if "--map-editor" in _sys.argv:
+    _sys.argv.remove("--map-editor")
+    from z95_map_editor import main as _ed_main
+    _ed_main()
+    _sys.exit(0)
+from z95_i18n import DICAS_I18N
+from z95_canvas_widgets import CanvasTransparentLabel, CanvasTransparentButton
+from z95_openz_scenes import exibir_cena_pos_batalha
+import re
+import struct
+from z95_i18n import IDIOMAS
+import sys
+import os, sys, glob, json, time, subprocess
+from tkinter import messagebox
+from PIL import Image, ImageEnhance
+import customtkinter as ctk
+
+ctk.set_appearance_mode("dark")
+ctk.set_default_color_theme("blue")
+
+CAMPANHA_FASES = [
+    ("p02_bb_orig01.map", "L01: Virgin Soldiers", "desert", ["e_logo.mp4", "e_intro.mp4", "e_intro2.mp4"], ["E_DWINT1.mp4"], ["E_DLOST1.mp4"]),
+    ("p02_bb_orig02.map", "L02: Psychos", "desert", [], ["E_DWINT2.mp4"], ["E_DLOST2.mp4"]),
+    ("p02_bb_orig03.map", "L03: Death Valley", "desert", [], ["E_DWINT3.mp4"], ["E_DLOST3.mp4"]),
+    ("p02_bb_orig04.map", "L04: Desert Islands", "desert", [], ["E_DWINPL.mp4", "E_DPLNT.mp4"], ["E_DLOST4.mp4"]),
+    ("p02_bb_orig05.map", "L05: Hot Nuts", "volcanic", [], ["E_VWINT1.mp4"], ["E_VLOST1.mp4"]),
+    ("p02_bb_orig06.map", "L06: Sooty Bolts", "volcanic", [], ["E_VWINT2.mp4"], ["E_VLOST2.mp4"]),
+    ("p02_bb_orig07.map", "L07: Pyro Technics", "volcanic", [], ["E_VWINT3.mp4"], ["E_VLOST3.mp4"]),
+    ("p02_bb_orig08.map", "L08: Molten Kombat", "volcanic", [], ["E_VWINPL.mp4", "E_VPLNT.mp4"], ["E_VLOST4.mp4"]),
+    ("p02_bb_orig09.map", "L09: Slippery Jim", "arctic", [], ["E_AWINT1.mp4"], ["E_ALOST1.mp4"]),
+    ("p02_bb_orig10.map", "L10: The Wall", "arctic", [], ["E_AWINT2.mp4"], ["E_ALOST2.mp4"]),
+    ("p02_bb_orig11.map", "L11: Chilly Willy", "arctic", [], ["E_AWINT3.mp4"], ["E_ALOST3.mp4"]),
+    ("p02_bb_orig12.map", "L12: Heavy Metal", "arctic", [], ["E_AWINPL.mp4", "E_APLNT.mp4"], ["E_ALOST4.mp4"]),
+    ("p02_bb_orig13.map", "L13: Hot n Steamy", "jungle", [], ["E_JWINT1.mp4"], ["E_JLOST1.mp4"]),
+    ("p02_bb_orig14.map", "L14: Restoration", "jungle", [], ["E_JWINT2.mp4"], ["E_JLOST2.mp4"]),
+    ("p02_bb_orig15.map", "L15: Swamp Fever", "jungle", [], ["E_JWINT3.mp4"], ["E_JLOST3.mp4"]),
+    ("p02_bb_orig16.map", "L16: Light Brigade", "jungle", [], ["E_JWINPL.mp4", "E_JPLNT.mp4"], ["E_JLOST4.mp4"]),
+    ("p02_bb_orig17.map", "L17: Car Park", "city", [], ["E_CWINT1.mp4"], ["E_CLOST1.mp4"]),
+    ("p02_bb_orig18.map", "L18: Bridge Game", "city", [], ["E_CWINT2.mp4"], ["E_CLOST2.mp4"]),
+    ("p02_bb_orig19.map", "L19: Mayhem", "city", [], ["E_CWINT3.mp4"], ["E_CLOST3.mp4"]),
+    ("p02_bb_orig20.map", "L20: Z (Final)", "city", [], ["E_OUTRO.mp4", "E_CREDS.mp4"], ["E_CLOST4.mp4"]),
+]
+
+def calcular_patente(segundos, dif_str):
+    d_low = dif_str.lower()
+    if any(k in d_low for k in ("facil", "easy", "leicht", "legko", "facile")): fator = 0.85
+    elif any(k in d_low for k in ("dificil", "hard", "schwer", "slozhno", "difficile")): fator = 1.25
+    elif any(k in d_low for k in ("caos", "chaos", "khaos")): fator = 1.40
+    else: fator = 1.0
+    t_aj = segundos / fator
+    for lim, nome in [(180,"WARLORD"),(270,"COMMANDER"),(360,"GENERAL"),(480,"CORONEL"),(660,"MAJOR"),(840,"CAPITAO"),(1080,"TENENTE"),(1380,"SARGENTO"),(1800,"CABO"),(2400,"SOLDADO RASO")]:
+        if t_aj < lim: return nome
+    return "RECRUTA"
+try:
+    ctk.deactivate_automatic_dpi_awareness()
+except Exception:
+    pass
+
+class ZodVisualLauncher(ctk.CTk):
+    def __init__(self):
+        super().__init__()
+        self.title("Z95: Expansion Kit - Collector's Launcher")
+        self.geometry("800x600")
+        self.minsize(864, 576)
+        self.resizable(True, True)
+        self.protocol("WM_DELETE_WINDOW", self.ao_fechar_janela)
+
+        _base_dir = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))
+        if os.path.basename(_base_dir).lower() in ("z", "source_dev") and os.path.exists(os.path.join(os.path.dirname(_base_dir), "zod_engine.exe")):
+            _base_dir = os.path.dirname(_base_dir)
+        self.game_dir = _base_dir
+        self.exe_path = os.path.join(self.game_dir, "zod_engine.exe")
+        _mg = glob.glob(os.path.join(self.game_dir, "sdl3_engine", "**", "zod_mapgen.exe"), recursive=True)
+        self.mapgen_exe_path = _mg[0] if _mg else ""
+        self.sdl3_exe_path = next((c for c in [os.path.join(self.game_dir, "sdl3_engine", "zod-windows-x86_64", "zod.exe"), os.path.join(self.game_dir, "sdl3_engine", "zod.exe")] if os.path.exists(c)), "")
+        self.editor_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "z95_map_editor.py")
+        self.cuts_dir = os.path.join(self.game_dir, "CUTS") if os.path.exists(os.path.join(self.game_dir, "CUTS")) else "E:/z_launcher_v105/CUTS"
+        self.assets_dir = os.path.join(self.game_dir, "assets")
+        self.default_cfg = os.path.join(self.game_dir, "default_settings.txt")
+        self.data_dir = self.game_dir
+        try:
+            _t = os.path.join(self.game_dir, ".perm_test")
+            with open(_t, "w") as _f: _f.write("1")
+            os.remove(_t)
+        except Exception:
+            self.data_dir = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "Z95_Expansion")
+            os.makedirs(self.data_dir, exist_ok=True)
+        self.custom_cfg = os.path.join(self.data_dir, "launcher_settings.txt")
+        self.save_file = os.path.join(self.data_dir, "campanha_progresso.json")
+
+        self.progresso = self.carregar_progresso()
+        self.mapas_disponiveis = {}
+        self.raw_minimaps = {}
+        self.minimap_zoom = 1.0
+        self.minimap_focus = (0.5, 0.5)
+        self.mapa_atual_arq = "p02_bb_orig01.map"
+        self.ultimo_tamanho_mapa = (0, 0)
+
+        self.carregar_imagens()
+        self.criar_ui()
+        self.aplicar_idioma(); self.atualizar_lista_mapas()
+        self.after(250, self.iniciar_rastreador_dicas)
+
+    def ao_fechar_janela(self):
+        try:
+            self.destroy()
+        except Exception:
+            pass
+        os._exit(0)
+
+    def _unused_close(self):
+        try:
+            pass
+        except Exception:
+            pass
+        try:
+            self.destroy()
+        except Exception:
+            pass
+        os._exit(0)
+
+    def carregar_imagens(self):
+        banner_path = os.path.join(self.game_dir, "img", "banner_zod.jpg")
+        if os.path.exists(banner_path):
+            self.raw_banner = Image.open(banner_path)
+            w_ini = 240
+            h_ini = int(w_ini * (self.raw_banner.height / self.raw_banner.width))
+            b_img = self.raw_banner.resize((w_ini, h_ini), Image.Resampling.LANCZOS)
+            self.img_banner = ctk.CTkImage(light_image=b_img, dark_image=b_img, size=(w_ini, h_ini))
+        else:
+            self.raw_banner = None
+            self.img_banner = None
+
+    def _resolver_caminho_mapa(self, mapa_arq):
+        if not mapa_arq:
+            return ""
+        base = os.path.basename(mapa_arq)
+        p_maps = os.path.join(self.game_dir, "maps", base)
+        if os.path.exists(p_maps):
+            return p_maps
+        p_root = os.path.join(self.game_dir, base)
+        return p_root if os.path.exists(p_root) else p_maps
+
+    def _rel_mapa_engine(self, mapa_arq):
+        base = os.path.basename(mapa_arq)
+        if os.path.exists(os.path.join(self.game_dir, "maps", base)):
+            return f"maps/{base}"
+        return base
+
+    def obter_imagem_mapa_dinamica(self, mapa_arq, max_w, max_h):
+        if mapa_arq not in self.raw_minimaps:
+            map_path = self._resolver_caminho_mapa(mapa_arq)
+            if os.path.exists(map_path):
+                try:
+                    from z95_map_core import render_map_pil
+                    self.raw_minimaps[mapa_arq] = render_map_pil(self.game_dir, map_path)
+                except Exception:
+                    self.raw_minimaps[mapa_arq] = None
+            else:
+                self.raw_minimaps[mapa_arq] = None
+
+        raw = self.raw_minimaps.get(mapa_arq)
+        if not raw:
+            return None
+        box_w, box_h = 250, 295
+        # Ajusta proporcionalmente para caber na area 250x295 com fundo escuro
+        asp = raw.width / max(1, raw.height)
+        if asp >= (box_w / box_h):
+            fw, fh = box_w, max(1, int(box_w / asp))
+        else:
+            fw, fh = max(1, int(box_h * asp)), box_h
+        fitted = Image.new("RGB", (box_w, box_h), (16, 18, 22))
+        fitted.paste(raw.resize((fw, fh), Image.Resampling.BILINEAR), ((box_w - fw) // 2, (box_h - fh) // 2))
+
+        zm = getattr(self, "minimap_zoom", 1.0)
+        if zm > 1.01:
+            cw, ch = max(20, int(box_w / zm)), max(20, int(box_h / zm))
+            fx, fy = getattr(self, "minimap_focus", (0.5, 0.5))
+            cx, cy = int(fx * box_w), int(fy * box_h)
+            x0 = max(0, min(box_w - cw, cx - cw // 2))
+            y0 = max(0, min(box_h - ch, cy - ch // 2))
+            copia = fitted.crop((x0, y0, x0 + cw, y0 + ch)).resize((box_w, box_h), Image.Resampling.NEAREST)
+            return ctk.CTkImage(light_image=copia, dark_image=copia, size=(box_w, box_h))
+        return ctk.CTkImage(light_image=fitted, dark_image=fitted, size=(box_w, box_h))
+
+    def _pos_no_minimapa(self, event):
+        try:
+            if not self.winfo_viewable():
+                return None
+            rx = event.x_root - self.winfo_rootx()
+            ry = event.y_root - self.winfo_rooty()
+            x1 = self.lbl_planeta_img.winfo_x()
+            y1 = self.lbl_planeta_img.winfo_y()
+            w = max(244, self.lbl_planeta_img.winfo_width())
+            h = max(295, self.lbl_planeta_img.winfo_height())
+            if x1 <= rx <= (x1 + w) and y1 <= ry <= (y1 + h):
+                return (rx - x1, ry - y1, w, h)
+        except Exception:
+            pass
+        return None
+
+    def _iniciar_viewport_tatica_embutida(self):
+        py_ed = os.path.join(os.path.dirname(os.path.abspath(__file__)), "z95_map_editor.py")
+        mp = self._resolver_caminho_mapa(getattr(self, "mapa_atual_arq", "p02_bb_orig01.map"))
+        if not os.path.exists(py_ed):
+            return
+        try:
+            os.makedirs(self.data_dir, exist_ok=True)
+            with open(self._embed_state_file, "w", encoding="utf-8") as f:
+                f.write(mp)
+            self.frm_tatico_embed.update_idletasks()
+            hwnd = self.frm_tatico_embed.winfo_id()
+            lang = self.progresso.get("idioma", "PT-BR")
+            cmd = [
+                sys.executable, py_ed, mp,
+                "--readonly", "--lang", lang,
+                "--game-dir", self.game_dir,
+                "--embed-hwnd", str(hwnd),
+                "--embed-size", "248x290",
+                "--state-file", self._embed_state_file,
+            ]
+            self._embed_proc = subprocess.Popen(cmd, cwd=self.game_dir, env={k: v for k, v in os.environ.items() if k != "SDL_VIDEODRIVER"})
+        except Exception:
+            pass
+
+    def _atualizar_mapa_embutido(self, mp: str):
+        if getattr(self, "_embed_state_file", None) and os.path.exists(mp):
+            try:
+                with open(self._embed_state_file, "w", encoding="utf-8") as f:
+                    f.write(mp)
+            except Exception:
+                pass
+        if getattr(self, "_embed_proc", None) is None or self._embed_proc.poll() is not None:
+            self._iniciar_viewport_tatica_embutida()
+
+    def _redesenhar_minimap_zoom(self):
+        pass
+
+
+        if not getattr(self, "mapa_atual_arq", None):
+            return
+        img_m = self.obter_imagem_mapa_dinamica(self.mapa_atual_arq, 210, 225)
+        if img_m and hasattr(self, "lbl_planeta_img"):
+            pass
+
+    def _cursor_no_embed(self):
+        import ctypes
+        class PT(ctypes.Structure):
+            _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+        pt = PT()
+        ctypes.windll.user32.GetCursorPos(ctypes.byref(pt))
+        fx = self.lbl_planeta_img.winfo_rootx()
+        fy = self.lbl_planeta_img.winfo_rooty()
+        fw = self.lbl_planeta_img.winfo_width()
+        fh = self.lbl_planeta_img.winfo_height()
+        return (fx <= pt.x <= fx + fw) and (fy <= pt.y <= fy + fh)
+
+    def _clamp_mini_cam(self):
+        if not self._mini_zmap:
+            return
+        w_box, h_box = 248, 290
+        mw = self._mini_zmap.width * 16.0 * self._mini_zoom
+        mh = self._mini_zmap.height * 16.0 * self._mini_zoom
+        self._mini_cam[0] = (mw - w_box) * 0.5 if mw <= w_box else max(0.0, min(mw - w_box, self._mini_cam[0]))
+        self._mini_cam[1] = (mh - h_box) * 0.5 if mh <= h_box else max(0.0, min(mh - h_box, self._mini_cam[1]))
+
+    def _mini_on_press(self, event):
+        self._mini_drag_start = (event.x + self._mini_cam[0], event.y + self._mini_cam[1])
+
+    def _mini_on_drag(self, event):
+        if self._mini_drag_start and self._mini_zmap:
+            self._mini_cam[0] = self._mini_drag_start[0] - event.x
+            self._mini_cam[1] = self._mini_drag_start[1] - event.y
+            self._clamp_mini_cam()
+
+    def _scroll_zoom_minimapa(self, event):
+        if not self._mini_zmap:
+            return
+        w_box, h_box = 248, 290
+        old_z = self._mini_zoom
+        fator = 1.25 if event.delta > 0 else 0.8
+        self._mini_zoom = max(self._mini_fit_z, min(3.0, old_z * fator))
+        cx = max(0.0, min(float(w_box), float(getattr(event, "x", w_box * 0.5))))
+        cy = max(0.0, min(float(h_box), float(getattr(event, "y", h_box * 0.5))))
+        wx = (cx + self._mini_cam[0]) / max(0.001, old_z)
+        wy = (cy + self._mini_cam[1]) / max(0.001, old_z)
+        self._mini_cam[0] = wx * self._mini_zoom - cx
+        self._mini_cam[1] = wy * self._mini_zoom - cy
+        self._clamp_mini_cam()
+
+    def _atualizar_mapa_embutido(self, mp: str):
+        if not os.path.exists(mp):
+            return
+        try:
+            from z95_map_core import ZodMap
+            from z95_map_assets import AssetBank
+            if self._mini_bank is None:
+                import pygame
+                if not pygame.display.get_init():
+                    os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+                    pygame.init()
+                    pygame.display.set_mode((1, 1))
+                self._mini_bank = AssetBank(self.game_dir)
+            self._mini_zmap = ZodMap.load(mp)
+            self._mini_bank.ensure_planet(self._mini_zmap.planet_id)
+            w_box, h_box = 248, 290
+            self._mini_fit_z = min((w_box - 4) / max(1, self._mini_zmap.width * 16), (h_box - 4) / max(1, self._mini_zmap.height * 16))
+            self._mini_zoom = self._mini_fit_z
+            self._mini_cam = [0.0, 0.0]
+            self._clamp_mini_cam()
+        except Exception:
+            pass
+
+    def _tick_minimapa_animado(self):
+
+        try:
+            if self._mini_zmap and self._mini_bank and self.winfo_viewable():
+                import pygame
+                from z95_map_core import OBJ_BUILDING, OBJ_MAP_ITEM
+                from z95_map_assets import TEAM_COLORS
+                w_box, h_box = 248, 290
+                if self._mini_surf is None:
+                    self._mini_surf = pygame.Surface((w_box, h_box))
+                surf = self._mini_surf
+                surf.fill((16, 18, 22))
+                zm = self._mini_zmap
+                bk = self._mini_bank
+                z = self._mini_zoom
+                tpx = 16.0 * z
+                itpx = max(1, int(round(tpx)))
+                cx, cy = self._mini_cam
+                c0, r0 = max(0, int(cx // tpx)), max(0, int(cy // tpx))
+                c1, r1 = min(zm.width, int((cx + w_box) // tpx) + 2), min(zm.height, int((cy + h_box) // tpx) + 2)
+                for r in range(r0, r1):
+                    sy = int(round(r * tpx - cy))
+                    th_p = max(1, int(round((r + 1) * tpx - cy)) - sy)
+                    for c in range(c0, c1):
+                        sx = int(round(c * tpx - cx))
+                        tw_p = max(1, int(round((c + 1) * tpx - cx)) - sx)
+                        ts = bk.get_scaled_tile(zm.tiles[r * zm.width + c], itpx)
+                        if ts:
+                            surf.blit(pygame.transform.scale(ts, (tw_p, th_p)) if (tw_p != itpx or th_p != itpx) else ts, (sx, sy))
+                rock_set = {(o.x, o.y) for o in zm.objects if o.otype == OBJ_MAP_ITEM and o.oid == 1}
+                if bk.rocks_surf and rock_set:
+                    ord_rk = sorted(rock_set, key=lambda p: (p[1], p[0]))
+                    for (rx, ry) in ord_rk:
+                        if (rx, ry + 1) not in rock_set:
+                            w_, e = (rx - 1, ry) in rock_set, (rx + 1, ry) in rock_set
+                            tc = 3 if (not w_ and not e) else (0 if not w_ else (2 if not e else 1))
+                            sx, sy = int(round(rx * tpx - cx)), int(round(ry * tpx - cy))
+                            surf.blit(pygame.transform.scale(bk.rocks_surf.subsurface((tc * 16, 48, 16, 16)), (itpx, itpx)), (sx, sy + itpx))
+                            if (rx, ry + 2) not in rock_set:
+                                surf.blit(pygame.transform.scale(bk.rocks_surf.subsurface((tc * 16, 64, 16, 16)), (itpx, itpx)), (sx, sy + itpx * 2))
+                    for (rx, ry) in ord_rk:
+                        n, s = (rx, ry - 1) in rock_set, (rx, ry + 1) in rock_set
+                        w_, e = (rx - 1, ry) in rock_set, (rx + 1, ry) in rock_set
+                        tc = 3 if (not w_ and not e) else (0 if not w_ else (2 if not e else 1))
+                        tr = 2 if (not n and not s) else (0 if not n else (2 if not s else 1))
+                        surf.blit(pygame.transform.scale(bk.rocks_surf.subsurface((tc * 16, tr * 16, 16, 16)), (itpx, itpx)), (int(round(rx * tpx - cx)), int(round(ry * tpx - cy))))
+                tick_ms = pygame.time.get_ticks()
+                f8, f5, f4 = (tick_ms // 140) % 8, (tick_ms // 160) % 5, (tick_ms // 170) % 4
+                ov_map = bk.bld_overlays
+                for o in sorted(zm.objects, key=lambda item: (item.y, item.x)):
+                    if o.otype == OBJ_MAP_ITEM and o.oid == 1:
+                        continue
+                    ox_p, oy_p = o.x * tpx - cx, o.y * tpx - cy
+                    dir_idx = o.blevel if (o.otype in (3, 4, 5) and 0 <= o.blevel <= 7) else (4 if o.y < (zm.height // 2) else 0)
+                    spr = bk.get_object_sprite(o.otype, o.oid, o.owner, tick_ms, dir_idx)
+                    if spr:
+                        sw, sh = max(2, int(round(spr.get_width() * z))), max(2, int(round(spr.get_height() * z)))
+                        if o.otype != OBJ_BUILDING:
+                            if o.otype == OBJ_MAP_ITEM and o.oid == 0:
+                                oy_p -= (sh - itpx)
+                            elif not (o.otype == OBJ_MAP_ITEM and o.oid >= 4):
+                                ox_p -= (sw - itpx) * 0.5
+                                oy_p -= (sh - itpx) * 0.5
+                        sx, sy = int(round(ox_p)), int(round(oy_p))
+                        if o.otype == OBJ_BUILDING and o.oid in (6, 7) and 0 <= o.blevel < 20:
+                            span = (80 if o.oid == 7 else 64) + o.blevel * 16
+                            sw = max(2, int(round((span if o.oid == 7 else 64) * z)))
+                            sh = max(2, int(round((64 if o.oid == 7 else span) * z)))
+                        surf.blit(pygame.transform.scale(spr, (sw, sh)), (sx, sy))
+                        if o.otype == OBJ_BUILDING and o.oid in (0, 1):
+                            fseq = bk.fort_flags.get(o.owner) or []
+                            if fseq:
+                                ff = fseq[f4 % len(fseq)]
+                                surf.blit(pygame.transform.scale(ff, (max(2, int(round(ff.get_width() * z))), max(2, int(round(ff.get_height() * z))))), (sx + int(round(64 * z)), sy + int(round((18 if o.oid == 0 else 6) * z))))
+                raw_bytes = pygame.image.tostring(surf, "RGB")
+                pil_im = Image.frombytes("RGB", (w_box, h_box), raw_bytes)
+                ctk_im = ctk.CTkImage(light_image=pil_im, dark_image=pil_im, size=(w_box, h_box))
+                self.lbl_planeta_img.configure(image=ctk_im)
+                self._mini_ctk_ref = ctk_im
+        except Exception:
+            pass
+        self.after(70, self._tick_minimapa_animado)
+
+    def _check_click_minimapa(self, event):
+        if getattr(event.widget, "winfo_toplevel", lambda: None)() == self:
+            pass
+
+    def abrir_minimapa_ampliado(self):
+        mp = self._resolver_caminho_mapa(self.mapa_atual_arq)
+        if os.path.exists(mp):
+            lang = self.progresso.get("idioma", "PT-BR")
+            env_clean = {k: v for k, v in os.environ.items() if k != "SDL_VIDEODRIVER"}
+            if getattr(sys, "frozen", False):
+                cmd = [sys.executable, "--map-editor", mp, "--readonly", "--lang", lang, "--game-dir", self.game_dir]
+            else:
+                py_ed = os.path.join(os.path.dirname(os.path.abspath(__file__)), "z95_map_editor.py")
+                cmd = [sys.executable, py_ed, mp, "--readonly", "--lang", lang, "--game-dir", self.game_dir]
+            subprocess.Popen(cmd, cwd=self.game_dir, env=env_clean)
+            return
+        import tkinter as tk
+        from PIL import Image, ImageTk
+        raw = self.raw_minimaps.get(self.mapa_atual_arq)
+        if not raw:
+            self.obter_imagem_mapa_dinamica(self.mapa_atual_arq, 250, 295)
+            raw = self.raw_minimaps.get(self.mapa_atual_arq)
+        if not raw:
+            return
+
+        info = self.mapas_disponiveis.get(self.cb_mapas.get(), {})
+        titulo_m = info.get("titulo", self.mapa_atual_arq)
+        is_pt = (self.progresso.get("idioma", "PT-BR") == "PT-BR")
+
+        # Le dimensoes reais em tiles do arquivo .map
+        tw, th = 64, 64
+        mp = self._resolver_caminho_mapa(self.mapa_atual_arq)
+        if os.path.exists(mp):
+            try:
+                import struct
+                with open(mp, "rb") as f:
+                    hdr = f.read(4)
+                    if len(hdr) == 4:
+                        tw, th = struct.unpack("<HH", hdr)
+            except Exception:
+                pass
+
+        top = ctk.CTkToplevel(self)
+        top.title(f"Z95 - {titulo_m}")
+        top.configure(fg_color="#0F1115")
+        top.transient(self)
+        top.grab_set()
+
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        mw, mh = raw.size
+        win_w = min(sw - 60, max(680, mw + 40))
+        win_h = min(sh - 60, max(560, min(mh + 96, sh - 80)))
+        px = self.winfo_rootx() + max(0, (self.winfo_width() - win_w) // 2)
+        py = self.winfo_rooty() + max(0, (self.winfo_height() - win_h) // 2)
+        top.geometry(f"{win_w}x{win_h}+{max(10, px)}+{max(10, py)}")
+
+        def _fechar(ev=None):
+            try:
+                top.grab_release()
+                top.destroy()
+            except Exception:
+                pass
+        top.protocol("WM_DELETE_WINDOW", _fechar)
+        top.bind("<Escape>", _fechar)
+
+        hdr = ctk.CTkFrame(top, fg_color="#161920", height=44, corner_radius=0)
+        hdr.pack(fill="x")
+        lbl_tit = ctk.CTkLabel(hdr, text=f"{titulo_m}   |   {tw}x{th} tiles", font=ctk.CTkFont(family="Bahnschrift", size=14, weight="bold"), text_color="#FFD54F")
+        lbl_tit.pack(side="left", padx=16, pady=8)
+
+        lbl_coord = ctk.CTkLabel(hdr, text="Tile: (0, 0) | Zoom: 100%", font=ctk.CTkFont(family="Consolas", size=12, weight="bold"), text_color="#82E0AA")
+        lbl_coord.pack(side="right", padx=16)
+
+        dica = "Arraste: mover  |  Roda do mouse: zoom  |  ESC: fechar" if is_pt else "Drag: pan  |  Mouse wheel: zoom  |  ESC: close"
+        ctk.CTkLabel(hdr, text=dica, font=ctk.CTkFont(family="Segoe UI", size=11), text_color="#BDC3C7").pack(side="right", padx=12)
+
+        frm = tk.Frame(top, bg="#0B0D10")
+        frm.pack(fill="both", expand=True, padx=8, pady=8)
+
+        hbar = tk.Scrollbar(frm, orient="horizontal")
+        vbar = tk.Scrollbar(frm, orient="vertical")
+        cnv = tk.Canvas(frm, bg="#0B0D10", highlightthickness=1, highlightbackground="#D4AC0D", xscrollcommand=hbar.set, yscrollcommand=vbar.set)
+        hbar.config(command=cnv.xview)
+        vbar.config(command=cnv.yview)
+        vbar.pack(side="right", fill="y")
+        hbar.pack(side="bottom", fill="x")
+        cnv.pack(side="left", fill="both", expand=True)
+
+        estado = {"zoom": 1.0, "img_id": None, "tk_img": None}
+
+        def _desenhar():
+            z = estado["zoom"]
+            nw, nh = max(64, int(mw * z)), max(64, int(mh * z))
+            im_z = raw if abs(z - 1.0) < 0.01 else raw.resize((nw, nh), Image.Resampling.LANCZOS)
+            tk_im = ImageTk.PhotoImage(im_z)
+            estado["tk_img"] = tk_im
+            if estado["img_id"] is None:
+                estado["img_id"] = cnv.create_image(0, 0, anchor="nw", image=tk_im)
+            else:
+                cnv.itemconfig(estado["img_id"], image=tk_im)
+            cnv.config(scrollregion=(0, 0, nw, nh))
+
+        _desenhar()
+
+        def _on_zoom(ev):
+            z = estado["zoom"]
+            z = min(2.5, round(z + 0.25, 2)) if ev.delta > 0 else max(0.5, round(z - 0.25, 2))
+            if z != estado["zoom"]:
+                estado["zoom"] = z
+                _desenhar()
+                lbl_coord.configure(text=f"Zoom: {int(z * 100)}%")
+
+        def _on_move(ev):
+            z = estado["zoom"]
+            cx = cnv.canvasx(ev.x) / max(0.1, mw * z)
+            cy = cnv.canvasy(ev.y) / max(0.1, mh * z)
+            tx = max(0, min(tw - 1, int(cx * tw)))
+            ty = max(0, min(th - 1, int(cy * th)))
+            lbl_coord.configure(text=f"Tile: ({tx:02d}, {ty:02d})  |  Zoom: {int(z * 100)}%")
+
+        cnv.bind("<ButtonPress-1>", lambda e: cnv.scan_mark(e.x, e.y))
+        cnv.bind("<B1-Motion>", lambda e: cnv.scan_dragto(e.x, e.y, gain=1))
+        cnv.bind("<MouseWheel>", _on_zoom)
+        cnv.bind("<Motion>", _on_move)
+        cnv.bind("<Escape>", _fechar)
+        top.bind("<KeyPress-Escape>", _fechar)
+        cnv.focus_set()
+
+    def carregar_progresso(self):
+        padrao = {"max_fase": 0, "zerado": False, "recordes": {}, "historico": []}
+        if os.path.exists(self.save_file):
+            try:
+                with open(self.save_file, "r", encoding="utf-8") as f:
+                    padrao.update(json.load(f))
+            except Exception:
+                pass
+        return padrao
+
+    def salvar_progresso(self):
+        with open(self.save_file, "w", encoding="utf-8") as f:
+            json.dump(self.progresso, f, indent=2)
+
+    def resetar_progresso(self):
+        if messagebox.askyesno("Resetar Campanha", "Deseja zerar todo o seu progresso e voltar para a Missao 01?"):
+            self.progresso.update({"max_fase": 0, "zerado": False, "recordes": {}, "historico": []})
+            self.salvar_progresso()
+            self.chk_livre.deselect()
+            self.atualizar_lista_mapas()
+        self.after(200, self.iniciar_rastreador_dicas)
+
+
+    def iniciar_rastreador_dicas(self):
+        self._zonas_dica = []
+        pares = [
+            (self.cb_idioma, "cb_idioma"), (self.rb_c, "rb_c"), (self.rb_f, "rb_f"),
+            (self.chk_livre, "chk_livre"), (self.cb_mapas, "cb_mapas"), (self.cb_dif, "cb_dif"),
+            (self.cb_cor, "cb_cor"), (self.cb_bots, "cb_bots"), (self.cb_res, "cb_res"),
+            (self.ent_nome, "ent_nome"), (self.chk_win, "chk_win"), (self.chk_nomusic, "chk_nomusic"),
+            (self.chk_videos, "chk_videos"), (self.chk_cursor, "chk_cursor"), (self.chk_noopengl, "chk_noopengl"),
+            (self.chk_nosound, "chk_nosound"), (self.r_s, "r_s"), (self.r_h, "r_h"), (self.r_j, "r_j"),
+            (self.ent_ip, "ent_ip"), (self.btn_video, "btn_video"), (self.btn_cmd, "btn_cmd"),
+            (self.btn_ed, "btn_ed"), (self.btn_lg, "btn_lg"), (self.btn_rst, "btn_rst"),
+            (self.btn_sair, "btn_sair"), (self.btn_iniciar, "btn_iniciar"), (self.btn_sb, "btn_sb"), (self.cb_engine, "cb_engine"), (self.cb_mec, "cb_mec"), (self.btn_params, "btn_params"), (self.btn_genmap, "btn_genmap")
+        ]
+        for w_obj, ch in pares:
+            if isinstance(w_obj, CanvasTransparentButton):
+                self._zonas_dica.append((w_obj.x, w_obj.y, w_obj.x + w_obj.w, w_obj.y + w_obj.h, ch))
+            else:
+                try:
+                    x0, y0 = w_obj.winfo_x(), w_obj.winfo_y()
+                    w0, h0 = w_obj.winfo_width(), w_obj.winfo_height()
+                    if w0 > 5 and h0 > 5:
+                        self._zonas_dica.append((x0, y0, x0 + w0, y0 + h0, ch))
+                except Exception:
+                    pass
+        self._ultimo_hover_chave = None
+        self._ciclo_rastreador_dicas()
+
+    def _ciclo_rastreador_dicas(self):
+        try:
+            px, py = self.winfo_pointerxy()
+            rx = px - self.winfo_rootx()
+            ry = py - self.winfo_rooty()
+            achou = None
+            for x1, y1, x2, y2, ch in getattr(self, "_zonas_dica", []):
+                if x1 <= rx <= x2 and y1 <= ry <= y2:
+                    achou = ch
+                    break
+            if achou != getattr(self, "_ultimo_hover_chave", None):
+                self._ultimo_hover_chave = achou
+                if achou:
+                    lang = self.progresso.get("idioma", "PT-BR")
+                    msg = DICAS_I18N.get(lang, DICAS_I18N["EN"]).get(achou, "")
+                    if msg:
+                        self.lbl_ajuda.configure(text=f"INFO: {msg}")
+                else:
+                    self.lbl_ajuda.configure(text=self.t("info_padrao"))
+        except Exception:
+            pass
+        self.after(90, self._ciclo_rastreador_dicas)
+
+    def vincular_ajuda(self, widget, texto, chave_dica=None):
+        def _ao_entrar(e):
+            lang = self.progresso.get("idioma", "PT-BR")
+            msg = DICAS_I18N.get(lang, DICAS_I18N["EN"]).get(chave_dica, texto) if chave_dica else texto
+            self.lbl_ajuda.configure(text=f"INFO: {msg}")
+        def _ao_sair(e):
+            self.lbl_ajuda.configure(text=self.t("info_padrao"))
+        widget.bind("<Enter>", _ao_entrar, add="+")
+        widget.bind("<Leave>", _ao_sair, add="+")
+        if hasattr(widget, "winfo_children"):
+            for ch in widget.winfo_children():
+                try:
+                    ch.bind("<Enter>", _ao_entrar, add="+")
+                    ch.bind("<Leave>", _ao_sair, add="+")
+                except Exception:
+                    pass
+    def criar_ui(self):
+        import socket
+        try:
+            s_tmp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s_tmp.connect(("8.8.8.8", 80))
+            meu_ip, _ = s_tmp.getsockname(); s_tmp.close()
+        except Exception:
+            meu_ip = "127.0.0.1"
+
+        self.geometry("1080x720")
+        self.resizable(True, True)
+
+        import tkinter as tk
+        from PIL import Image, ImageTk
+        self.bg_canvas = tk.Canvas(self, width=1080, height=720, highlightthickness=0, bd=0, bg="#141619")
+        self.bg_canvas.place(x=0, y=0)
+        bg_path = os.path.join(self.game_dir, "img", "launcher_bg.png")
+        if not os.path.exists(bg_path):
+            bg_path = "E:/z_launcher_v105/img/launcher_bg.png"
+        if os.path.exists(bg_path):
+            self._bg_pil_orig = Image.open(bg_path).convert("RGB")
+            bg_pil = self._bg_pil_orig.resize((1080, 720), Image.Resampling.LANCZOS)
+            self.img_bg_main = ImageTk.PhotoImage(bg_pil)
+            self._bg_img_item = self.bg_canvas.create_image(0, 0, anchor="nw", image=self.img_bg_main)
+
+        class _CanvasTransparentLabel:
+            def __init__(self_l, canvas, x, y, text="", font=("Bahnschrift", 11, "bold"), fill="#F4D03F", anchor="nw", width=220):
+                self_l.c = canvas
+                self_l.x, self_l.y, self_l.anchor, self_l.width = x, y, anchor, width
+                self_l.sh = canvas.create_text(x + 1, y + 1, text=text, font=font, fill="#0B0C0E", anchor=anchor, width=width)
+                self_l.id = canvas.create_text(x, y, text=text, font=font, fill=fill, anchor=anchor, width=width)
+            def configure(self_l, **kw):
+                if "text" in kw:
+                    self_l.c.itemconfigure(self_l.sh, text=kw["text"])
+                    self_l.c.itemconfigure(self_l.id, text=kw["text"])
+                if "text_color" in kw:
+                    self_l.c.itemconfigure(self_l.id, fill=kw["text_color"])
+            def place(self_l, x=None, y=None, **kw):
+                if x is not None: self_l.x = x
+                if y is not None: self_l.y = y
+                self_l.c.coords(self_l.sh, self_l.x + 1, self_l.y + 1)
+                self_l.c.coords(self_l.id, self_l.x, self_l.y)
+
+        f_tab = ctk.CTkFont(size=12, weight="bold")
+        f_txt = ctk.CTkFont(size=11, weight="bold")
+        f_sm  = ctk.CTkFont(size=10, weight="bold")
+        f_btn = ctk.CTkFont(size=14, weight="bold")
+
+        self.cb_idioma = ctk.CTkOptionMenu(self, values=["PT-BR", "EN", "ES", "DE", "RU", "FR", "IT"], width=178, height=24, font=f_txt, fg_color="#1A1D21", button_color="#2C323A", command=self.mudar_idioma)
+        self.cb_idioma.set(self.progresso.get("idioma", "PT-BR"))
+        self.cb_idioma.place(x=872, y=21)
+
+        self.modo = ctk.StringVar(value="campanha")
+        self.rb_c = ctk.CTkRadioButton(self, text="Seguir Campanha", font=f_tab, text_color="#F5B041", fg_color="#E67E22", bg_color="#181512", variable=self.modo, value="campanha", command=self.atualizar_lista_mapas)
+        self.rb_c.place(x=285, y=93)
+        self.rb_f = ctk.CTkRadioButton(self, text="Escolher Fase", font=f_tab, text_color="#D5D8DC", fg_color="#E67E22", bg_color="#181A1E", variable=self.modo, value="fase", command=self.atualizar_lista_mapas)
+        self.rb_f.place(x=540, y=93)
+
+        self.chk_livre = ctk.CTkCheckBox(self, text="Livre", font=f_sm, width=60, height=20, bg_color="#181A1E", command=self.atualizar_lista_mapas)
+        self.chk_livre.place(x=262, y=315)
+        self.lbl_mapa = _CanvasTransparentLabel(self.bg_canvas, 356, 315, "Mapa:", ("Bahnschrift", 10, "bold"), "#D5D8DC")
+        self.cb_mapas = ctk.CTkOptionMenu(self, values=["Carregando..."], width=172, height=24, font=f_sm, fg_color="#1B1E23", button_color="#2E343D", command=self.ao_escolher_no_menu)
+        self.cb_mapas.place(x=402, y=313); self.cb_mapas.configure(width=346)
+
+        self.lbl_dif = _CanvasTransparentLabel(self.bg_canvas, 266, 342, "Dif:", ("Bahnschrift", 10, "bold"), "#D5D8DC")
+        self.lbl_dif.place(x=266, y=342)
+        self.cb_dif = ctk.CTkOptionMenu(self, values=["Normal (1996)", "Facil", "Dificil", "Caos"], width=124, height=24, font=f_sm, fg_color="#1B1E23", button_color="#2E343D")
+        self.cb_dif.place(x=306, y=342)
+        self.cb_mec = ctk.CTkOptionMenu(self, values=["Zod Padrao", "MS-DOS 1996", "Personalizado"], width=116, height=24, font=f_sm, fg_color="#1B1E23", button_color="#2E343D", command=self._ao_trocar_mecanica)
+        self.cb_mec.set(self.progresso.get("mecanica", "Zod Padrao"))
+        self.cb_mec.place(x=434, y=342)
+        self.btn_params = CanvasTransparentButton(self.bg_canvas, None, 554, 338, 62, 26, "Params", ("Bahnschrift", 10, "bold"), "#FFD54F", "#F4D03F", self.abrir_editor_parametros)
+        self.btn_params._is_metal = True; self.btn_params.place()
+        self.btn_video = CanvasTransparentButton(self.bg_canvas, None, 620, 338, 130, 26, "Assistir Video", ("Bahnschrift", 10, "bold"), "#F2F4F4", "#F4D03F", self.assistir_video_selecionado)
+        self.btn_video._is_metal = True; self.btn_video.place()
+        self.lbl_exe = _CanvasTransparentLabel(self.bg_canvas, 266, 399, "Cor:", ("Bahnschrift", 10, "bold"), "#D5D8DC"); self.lbl_exe.place(x=266, y=399)
+        self.cb_cor = ctk.CTkOptionMenu(self, values=["red (Vermelho)", "blue (Azul)", "green (Verde)", "yellow (Amarelo)"], width=172, height=24, font=f_sm, fg_color="#1B1E23", button_color="#2E343D"); self.cb_cor.place(x=328, y=399)
+        self.lbl_bot = _CanvasTransparentLabel(self.bg_canvas, 266, 432, "Bots:", ("Bahnschrift", 10, "bold"), "#D5D8DC"); self.lbl_bot.place(x=266, y=432)
+        self.cb_bots = ctk.CTkOptionMenu(self, values=["1 Bot (1v1)", "2 Bots", "3 Bots", "0 Bots (Humanos)"], width=172, height=24, font=f_sm, fg_color="#1B1E23", button_color="#2E343D"); self.cb_bots.place(x=328, y=432)
+
+        _mons_res = self._listar_monitores_win32()
+        _op_res = ["Auto (Tela do Launcher)"]
+        for _r_str in ["1024x768", "800x600", "640x480"]:
+            for _m in _mons_res:
+                _op_res.append(f"Monitor {_m['idx']+1}: {_r_str}")
+        self.res = ctk.StringVar(value="Auto (Tela do Launcher)")
+        self.lbl_res = _CanvasTransparentLabel(self.bg_canvas, 534, 399, "Resolucao:", ("Bahnschrift", 10, "bold"), "#D5D8DC")
+        self.cb_res = ctk.CTkOptionMenu(self, values=_op_res, width=156, height=24, font=f_sm, fg_color="#1B1E23", button_color="#2E343D", variable=self.res, command=lambda _: self._atualizar_label_monitor()); self.cb_res.place(x=594, y=399)
+        self.lbl_jog = _CanvasTransparentLabel(self.bg_canvas, 544, 432, "Nome:", ("Bahnschrift", 10, "bold"), "#D5D8DC"); self.lbl_jog.place(x=544, y=432)
+        self.ent_nome = ctk.CTkEntry(self, width=156, height=24, font=f_sm, fg_color="#16191D", border_color="#424949"); self.ent_nome.insert(0, "Commander"); self.ent_nome.place(x=594, y=432)
+
+        self.chk_win = ctk.CTkCheckBox(self, text="Janela (-w)", font=f_sm, height=20, bg_color="#181A1E"); self.chk_win.place(x=264, y=487)
+        self.chk_nomusic = ctk.CTkCheckBox(self, text="Sem Musica (-u)", font=f_sm, height=20, bg_color="#181A1E"); self.chk_nomusic.place(x=442, y=487)
+        self.chk_videos = ctk.CTkCheckBox(self, text="Videos (.mp4)", font=f_sm, height=20, bg_color="#181A1E"); self.chk_videos.select(); self.chk_videos.place(x=602, y=487)
+        _eops = ["Zod Engine v0.5.2 (SDL3)", "Zod Engine 2018-01-14 (SDL1.2)"] if getattr(self, "sdl3_exe_path", "") else ["Zod Engine 2018-01-14 (SDL1.2)"]
+        self.lbl_motor = _CanvasTransparentLabel(self.bg_canvas, 524, 383, "Motor:", ("Bahnschrift", 10, "bold"), "#F4D03F", width=54)
+        self.cb_engine = ctk.CTkOptionMenu(self, values=_eops, width=140, height=22, font=f_sm, fg_color="#1B1E23", button_color="#2E343D", command=lambda _: self._ao_trocar_engine())
+        self.cb_engine.set(_eops[0]); self.cb_engine.place(x=582, y=383)
+        self.chk_cursor = ctk.CTkCheckBox(self, text="Cursor Rapido (-k)", font=f_sm, height=20, bg_color="#181A1E"); self.chk_cursor.place(x=264, y=537)
+        self.chk_noopengl = ctk.CTkCheckBox(self, text="Sem OpenGL (-o)", font=f_sm, height=20, bg_color="#181A1E"); self.chk_noopengl.place(x=442, y=537)
+        self.chk_nosound = ctk.CTkCheckBox(self, text="Sem Som (-s)", font=f_sm, height=20, bg_color="#181A1E"); self.chk_nosound.place(x=602, y=537)
+
+        self.tipo_jogo = ctk.StringVar(value="solo")
+        self.r_s = ctk.CTkRadioButton(self, text="Solo", font=f_sm, width=65, bg_color="#181A1E", variable=self.tipo_jogo, value="solo", command=self.alternar_modo_rede); self.r_s.place(x=264, y=589)
+        self.r_h = ctk.CTkRadioButton(self, text="Host", font=f_sm, width=65, bg_color="#181A1E", variable=self.tipo_jogo, value="host", command=self.alternar_modo_rede); self.r_h.place(x=378, y=589)
+        self.r_j = ctk.CTkRadioButton(self, text="IP:", font=f_sm, width=50, bg_color="#181A1E", variable=self.tipo_jogo, value="join", command=self.alternar_modo_rede); self.r_j.place(x=490, y=589)
+        self.ent_ip = ctk.CTkEntry(self, width=116, height=22, font=f_sm, fg_color="#16191D"); self.ent_ip.insert(0, "127.0.0.1"); self.ent_ip.configure(state="disabled"); self.ent_ip.place(x=596, y=588)
+        self.btn_cmd = ctk.CTkButton(self, text="...", width=34, height=22, font=f_sm, fg_color="#232830", hover_color="#34495E", command=self.mostrar_comandos_chat); self.btn_cmd.configure(border_width=1, border_color="#566573", hover_color="#B7950B"); self.btn_cmd.place(x=720, y=588)
+
+        self.btn_hist = CanvasTransparentButton(self.bg_canvas, bg_pil, 36, 493, 188, 100, "", ("Bahnschrift", 10, "bold"), "#F5B041", "#F4D03F", self.abrir_historico_recordes)
+        self.lbl_relatorio = _CanvasTransparentLabel(self.bg_canvas, 58, 500, "Aguardando...", ("Bahnschrift", 10, "bold"), "#F5B041", width=144); self.lbl_relatorio.place(x=58, y=500)
+        self.bg_canvas.tag_bind(self.lbl_relatorio.id, "<Button-1>", lambda e: self.abrir_historico_recordes())
+        self.bg_canvas.tag_bind(self.lbl_relatorio.sh, "<Button-1>", lambda e: self.abrir_historico_recordes())
+        self._mini_rk_id = self.bg_canvas.create_image(130, 535, anchor="center")
+        for _tid in (self.lbl_relatorio.id, self.lbl_relatorio.sh, self._mini_rk_id):
+            self.bg_canvas.tag_bind(_tid, "<Enter>", lambda e: self.btn_hist._on_enter(e), add="+")
+            self.bg_canvas.tag_bind(_tid, "<Button-1>", lambda e: self.abrir_historico_recordes(), add="+")
+        self._rec_idx = 0
+        self.btn_rec_prev = CanvasTransparentButton(self.bg_canvas, bg_pil, 38, 532, 16, 22, "<", ("Consolas", 11, "bold"), "#FFD54F", "#F4D03F", lambda: self._navegar_recordes(-1))
+        self.btn_rec_next = CanvasTransparentButton(self.bg_canvas, bg_pil, 206, 532, 16, 22, ">", ("Consolas", 11, "bold"), "#FFD54F", "#F4D03F", lambda: self._navegar_recordes(1))
+        self.lbl_ajuda = _CanvasTransparentLabel(self.bg_canvas, 254, 698, f"IP: {meu_ip}", ("Bahnschrift", 10, "bold"), "#82E0AA", width=520); self.lbl_ajuda.place(x=66, y=598)
+        self.btn_rst = CanvasTransparentButton(self.bg_canvas, bg_pil, 18, 645, 216, 48, "Resetar Progresso", ("Bahnschrift", 9, "bold"), "#FADBD8", "#FF6B6B", self.resetar_progresso, offset_x=0)
+
+        self.lbl_planeta_img = ctk.CTkLabel(self, text="", width=248, height=290, bg_color="#121417", cursor="hand2")
+        self.lbl_planeta_img.place(x=808, y=104)
+        self._mini_zmap = None
+        self._mini_bank = None
+        self._mini_surf = None
+        self._mini_zoom = 1.0
+        self._mini_fit_z = 0.25
+        self._mini_cam = [0.0, 0.0]
+        self._mini_drag_start = None
+        self.lbl_planeta_img.bind("<ButtonPress-1>", self._mini_on_press)
+        self.lbl_planeta_img.bind("<B1-Motion>", self._mini_on_drag)
+        self.lbl_planeta_img.bind("<Double-Button-1>", lambda e: self.abrir_minimapa_ampliado())
+        self.lbl_planeta_img.bind("<MouseWheel>", self._scroll_zoom_minimapa)
+        if hasattr(self.lbl_planeta_img, "_label"):
+            self.lbl_planeta_img._label.bind("<MouseWheel>", self._scroll_zoom_minimapa)
+            self.lbl_planeta_img._label.bind("<ButtonPress-1>", self._mini_on_press)
+            self.lbl_planeta_img._label.bind("<B1-Motion>", self._mini_on_drag)
+            self.lbl_planeta_img._label.bind("<Double-Button-1>", lambda e: self.abrir_minimapa_ampliado())
+        self.after(150, self._desenhar_icones_topo)
+        self.after(200, self._tick_minimapa_animado)
+        self.lbl_rank_icon = ctk.CTkLabel(self, text="", width=78, height=48, bg_color="#181A1E"); self.lbl_rank_icon.place(x=808, y=446)
+        self.lbl_missao_info = _CanvasTransparentLabel(self.bg_canvas, 876, 444, "Missao: L01", ("Bahnschrift", 10, "bold"), "#EAECEE", width=172); self.lbl_missao_info.place(x=876, y=444)
+        self.btn_ed = CanvasTransparentButton(self.bg_canvas, None, 804, 598, 62, 28, "Editor", ("Bahnschrift", 10, "bold"), "#F2F4F4", "#F4D03F", self.abrir_editor); self.btn_ed._is_metal = True; self.btn_ed.place()
+        self.btn_genmap = CanvasTransparentButton(self.bg_canvas, None, 868, 598, 64, 28, "+Mapa", ("Bahnschrift", 10, "bold"), "#82E0AA", "#F4D03F", self.abrir_gerador_mapa); self.btn_genmap._is_metal = True; self.btn_genmap.place()
+        self.btn_lg = CanvasTransparentButton(self.bg_canvas, None, 934, 598, 54, 28, "Ver Log", ("Bahnschrift", 10, "bold"), "#F2F4F4", "#F4D03F", self.abrir_log); self.btn_lg._is_metal = True; self.btn_lg.place()
+        def _montar_btn_icone(png_fn, x0, y0, w0, h0, cmd_fn):
+            p_png = os.path.join(self.game_dir, "img", png_fn)
+            bg_ic = bg_pil.copy().convert("RGBA") if bg_pil else Image.new("RGBA", (1080, 720), (24, 27, 32, 255))
+            im_i = Image.open(p_png).convert("RGBA").resize((max(24, w0 - 2), max(24, h0 - 2)), Image.Resampling.LANCZOS)
+            bg_ic.alpha_composite(im_i, (x0 + (w0 - im_i.width) // 2, y0 + (h0 - im_i.height) // 2))
+            return CanvasTransparentButton(self.bg_canvas, bg_ic.convert("RGB"), x0, y0, w0, h0, "", ("Bahnschrift", 10, "bold"), "#EAECEE", "#F4D03F", cmd_fn)
+        self.btn_ui = _montar_btn_icone("ico_ui.png", 1022, 596, 30, 30, self.abrir_ui_designer); self.btn_ui.icon_png = os.path.join(self.game_dir, "img", "ico_ui.png")
+        self.btn_manual = _montar_btn_icone("ico_manual.png", 990, 596, 30, 30, self.abrir_manual_pdf); self.btn_manual.icon_png = os.path.join(self.game_dir, "img", "ico_manual.png")
+        self.btn_sb = CanvasTransparentButton(self.bg_canvas, bg_pil, 786, 645, 162, 48, "SOBRE", ("Bahnschrift", 14, "bold"), "#EAECEE", "#F4D03F", self.mostrar_sobre)
+
+        self.btn_sair = CanvasTransparentButton(self.bg_canvas, bg_pil, 256, 645, 182, 48, "SAIR", ("Bahnschrift", 14, "bold"), "#ECF0F1", "#F4D03F", self.ao_fechar_janela)
+        self.btn_iniciar = CanvasTransparentButton(self.bg_canvas, bg_pil, 454, 645, 292, 48, "INICIAR", ("Bahnschrift", 16, "bold"), "#FFFFFF", "#FFD54F", self.iniciar, offset_x=0)
+        # Carrega posicoes e tamanhos personalizados salvos pelo Editor Visual (ui_layout.json)
+        self.lbl_s1 = _CanvasTransparentLabel(self.bg_canvas, 264, 279, "1. Campanha e Selecao de Mapas", ("Bahnschrift", 11, "bold"), "#F4D03F", width=480)
+        self.lbl_s2 = _CanvasTransparentLabel(self.bg_canvas, 264, 379, "2. Exercito, Dificuldade e Bots", ("Bahnschrift", 10, "bold"), "#F4D03F", width=480)
+        self.lbl_s3 = _CanvasTransparentLabel(self.bg_canvas, 264, 467, "3. Exibicao e Cutscenes", ("Bahnschrift", 10, "bold"), "#F4D03F", width=480)
+        self.lbl_s4 = _CanvasTransparentLabel(self.bg_canvas, 264, 517, "4. Extras de Performance", ("Bahnschrift", 10, "bold"), "#F4D03F", width=480)
+        self.lbl_s5 = _CanvasTransparentLabel(self.bg_canvas, 264, 567, "5. Modo de Partida (Solo / Rede)", ("Bahnschrift", 10, "bold"), "#F4D03F", width=480)
+        self.lbl_tatico = _CanvasTransparentLabel(self.bg_canvas, 808, 76, "MAPA TATICO DA MISSAO", ("Bahnschrift", 11, "bold"), "#F4D03F", width=240)
+        self.btn_expand_map = ctk.CTkButton(self, text="[ + ]", width=36, height=20, font=("Bahnschrift", 10, "bold"), fg_color="#1C2026", border_width=1, border_color="#616A6B", hover_color="#9A7D0A", command=self.abrir_minimapa_ampliado); self.btn_expand_map.place(x=1018, y=75)
+        self.lbl_monitor_alvo = _CanvasTransparentLabel(self.bg_canvas, 808, 396, "...", ("Bahnschrift", 9, "bold"), "#82E0AA", width=245)
+        def _on_cfg(ev):
+            if ev.widget is self:
+                if getattr(self, "_mon_job", None): self.after_cancel(self._mon_job)
+                self._mon_job = self.after(180, self._atualizar_label_monitor)
+            if ev.widget is self and (ev.width, ev.height) != getattr(self, "_prev_cfg_wh", None):
+                self._prev_cfg_wh = (ev.width, ev.height)
+                if getattr(self, "_res_job", None): self.after_cancel(self._res_job)
+                w_n, h_n = ev.width, ev.height
+                self._res_job = self.after(120, lambda: self._ao_redimensionar_canvas(type("E", (), {"width": w_n, "height": h_n})()))
+        self.bind("<Configure>", _on_cfg)
+        self.after(300, self._atualizar_label_monitor)
+        self.after(320, self._ao_trocar_engine)
+        self.vincular_ajuda(self.cb_idioma, "Altera o idioma da interface, das cutscenes e das vozes dos robos.", "cb_idioma")
+        self.vincular_ajuda(self.rb_c, "Avanca fase a fase automaticamente na campanha exibindo as cutscenes.", "rb_c")
+        self.vincular_ajuda(self.rb_f, "Joga diretamente a fase ou mapa extra escolhido na lista abaixo.", "rb_f")
+        self.vincular_ajuda(self.chk_livre, "Desbloqueia imediatamente todas as 20 fases da campanha e mapas extras.", "chk_livre")
+        self.vincular_ajuda(self.cb_mapas, "Seleciona a missao da campanha ou mapa extra para jogar ou assistir video.", "cb_mapas")
+        self.vincular_ajuda(self.cb_dif, "Ajusta velocidade das tropas, fabricacao e agressividade da IA.", "cb_dif")
+        self.vincular_ajuda(self.cb_cor, "Define a cor do seu exercito e do seu Forte na batalha.", "cb_cor")
+        self.vincular_ajuda(self.cb_bots, "Quantidade de oponentes controlados pelo computador (0 = so humanos).", "cb_bots")
+        self.vincular_ajuda(self.cb_res, "Define a resolucao grafica da janela ou tela cheia do jogo.", "cb_res")
+        self.vincular_ajuda(self.ent_nome, "Nome do comandante exibido no placar e no chat da partida.", "ent_nome")
+        self.vincular_ajuda(self.chk_win, "Executa o jogo em modo janela em vez de tela cheia.", "chk_win")
+        self.vincular_ajuda(self.chk_nomusic, "Desativa a trilha sonora mantendo os efeitos sonoros e vozes.", "chk_nomusic")
+        self.vincular_ajuda(self.chk_videos, "Reproduz automaticamente as cutscenes (.mp4) antes e depois das missoes.", "chk_videos")
+        self.vincular_ajuda(self.chk_cursor, "Usa cursor leve do sistema para eliminar atraso do mouse em Full HD.", "chk_cursor")
+        self.vincular_ajuda(self.chk_noopengl, "Modo de compatibilidade 2D por software para PCs sem aceleracao OpenGL.", "chk_noopengl")
+        self.vincular_ajuda(self.chk_nosound, "Desativa todos os efeitos sonoros do jogo.", "chk_nosound")
+        self.vincular_ajuda(self.r_s, "Partida individual contra a Inteligencia Artificial.", "r_s")
+        self.vincular_ajuda(self.r_h, "Hospeda servidor LAN/IP na porta 8000 para outros jogadores entrarem.", "r_h")
+        self.vincular_ajuda(self.r_j, "Conecta em uma sala criada por outro jogador usando o IP dele.", "r_j")
+        self.vincular_ajuda(self.ent_ip, "Endereco IP do anfitriao (Host) para partidas em rede LAN ou Internet.", "ent_ip")
+        self.vincular_ajuda(self.btn_video, "Reproduz a cutscene (.mp4) da missao selecionada na lista.", "btn_video")
+        self.vincular_ajuda(self.btn_cmd, "Exibe os comandos administrativos de chat (/changemap, /changespeed, etc.).", "btn_cmd")
+        self.vincular_ajuda(self.btn_ed, "Abre o Editor de Mapas oficial do Z95 para criar ou modificar cenarios.", "btn_ed")
+        self.vincular_ajuda(self.btn_lg, "Abre o relatorio tecnico detalhado (batalha_debug.log) da ultima partida.", "btn_lg")
+        self.vincular_ajuda(self.btn_rst, "Zera todo o progresso e bloqueia novamente as missoes a partir da Fase 02.", "btn_rst")
+        self.vincular_ajuda(self.btn_sair, "Fecha o Z95 Collector Launcher.", "btn_sair")
+        self.vincular_ajuda(self.btn_iniciar, "Inicia a campanha, fase ou partida em rede com as configuracoes acima.", "btn_iniciar")
+        self.vincular_ajuda(self.btn_sb, "Exibe os creditos, controles e informacoes do Z95 Expansion Kit.", "btn_sb")
+        layout_path = os.path.join(self.game_dir, "img", "ui_layout.json") if os.path.exists(os.path.join(self.game_dir, "img", "ui_layout.json")) else "E:/z_launcher_v105/img/ui_layout.json"
+        if os.path.exists(layout_path):
+            try:
+                with open(layout_path, "r", encoding="utf-8") as fl:
+                    lay = json.load(fl)
+                for attr_name, cfg in lay.items():
+                    w_obj = getattr(self, attr_name, None)
+                    if w_obj is not None:
+                        if isinstance(w_obj, (CanvasTransparentButton, CanvasTransparentLabel, _CanvasTransparentLabel)):
+                            w_obj.place(x=int(cfg["x"]), y=int(cfg["y"]), width=int(cfg["w"]), height=int(cfg["h"]))
+                        else:
+                            try:
+                                w_obj.configure(width=int(cfg["w"]), height=int(cfg["h"]))
+                            except Exception:
+                                pass
+                            w_obj.place(x=int(cfg["x"]), y=int(cfg["y"]))
+            except Exception:
+                pass
+
+        self.bind_all("<F2>", lambda e: self.abrir_ui_designer())
+        self.bind_all("<Control-F2>", lambda e: self.abrir_ui_designer())
+        self._recarregar_ui_layout()
+        self._vigiar_ui_layout()
+
+    def abrir_ui_designer(self):
+        env_clean = {k: v for k, v in os.environ.items() if k != "SDL_VIDEODRIVER"}
+        if getattr(sys, "frozen", False):
+            subprocess.Popen([sys.executable, "--ui-designer"], cwd=self.game_dir, env=env_clean)
+        else:
+            ui_py = os.path.join(os.path.dirname(os.path.abspath(__file__)), "z95_ui_designer.py")
+            if os.path.exists(ui_py):
+                subprocess.Popen([sys.executable, ui_py], cwd=self.game_dir, env=env_clean)
+            layout_path = os.path.join(self.game_dir, "img", "ui_layout.json")
+            self._ui_mtime = os.path.getmtime(layout_path) if os.path.exists(layout_path) else 0
+            self.after(600, self._vigiar_ui_layout)
+
+    def _vigiar_ui_layout(self):
+        layout_path = os.path.join(self.game_dir, "img", "ui_layout.json")
+        if os.path.exists(layout_path):
+            mt = os.path.getmtime(layout_path)
+            if mt != getattr(self, "_ui_mtime", 0):
+                self._ui_mtime = mt
+                self._recarregar_ui_layout()
+        bg_p = os.path.join(self.game_dir, "img", "launcher_bg.png")
+        if os.path.exists(bg_p):
+            bmt = os.path.getmtime(bg_p)
+            if getattr(self, "_bg_mtime", None) is None:
+                self._bg_mtime = bmt
+            elif bmt != self._bg_mtime:
+                self._bg_mtime = bmt
+                try:
+                    from PIL import Image, ImageTk
+                    bg_pil = Image.open(bg_p).resize((1080, 720), Image.Resampling.LANCZOS)
+                    self.img_bg_main = ImageTk.PhotoImage(bg_pil)
+                    if getattr(self, "_bg_img_item", None):
+                        self.bg_canvas.itemconfigure(self._bg_img_item, image=self.img_bg_main)
+                except Exception:
+                    pass
+        self.after(800, self._vigiar_ui_layout)
+
+    def _ao_redimensionar_canvas(self, event):
+        cw, ch = int(event.width), int(event.height)
+        if cw < 600 or ch < 400 or getattr(self, "_last_win_size", None) == (cw, ch):
+            return
+        self._last_win_size = (cw, ch)
+        sx, sy = cw / 1080.0, ch / 720.0
+        try:
+            from PIL import Image, ImageTk
+            self.bg_canvas.config(width=cw, height=ch)
+            if getattr(self, "_bg_pil_orig", None):
+                bg_s = self._bg_pil_orig.resize((cw, ch), Image.Resampling.BILINEAR)
+                self.img_bg_main = ImageTk.PhotoImage(bg_s)
+                if getattr(self, "_bg_img_item", None):
+                    self.bg_canvas.itemconfigure(self._bg_img_item, image=self.img_bg_main)
+            layout_path = os.path.join(self.game_dir, "img", "ui_layout.json")
+            if os.path.exists(layout_path):
+                lay = json.load(open(layout_path, encoding="utf-8"))
+                for attr_name, cfg in lay.items():
+                    w_obj = getattr(self, attr_name, None)
+                    if w_obj is not None:
+                        nx, ny = int(cfg["x"] * sx), int(cfg["y"] * sy)
+                        nw, nh = max(12, int(cfg["w"] * sx)), max(12, int(cfg["h"] * sy))
+                        if isinstance(w_obj, CanvasTransparentButton):
+                            w_obj.bg_pil = None if getattr(w_obj, "_is_metal", False) else (bg_s if getattr(self, "_bg_pil_orig", None) else w_obj.bg_pil)
+                            w_obj.place(x=nx, y=ny, width=nw, height=nh)
+                        elif hasattr(w_obj, "sh") and hasattr(w_obj, "id"):
+                            w_obj.place(x=nx, y=ny, width=nw)
+                        else:
+                            try: w_obj.configure(width=nw, height=nh)
+                            except Exception: pass
+                            w_obj.place(x=nx, y=ny)
+            self.after(10, self._desenhar_icones_topo)
+            self.after(30, self.iniciar_rastreador_dicas)
+        except Exception:
+            pass
+
+    def _desenhar_icones_topo(self):
+        from PIL import Image, ImageTk, ImageEnhance
+        for attr, png_fn in [("btn_ui", "ico_ui.png"), ("btn_manual", "ico_manual.png")]:
+            w_btn = getattr(self, attr, None)
+            p_png = os.path.join(self.game_dir, "img", png_fn)
+            if not w_btn or not os.path.exists(p_png):
+                continue
+            bx, by, bw, bh = int(w_btn.x), int(w_btn.y), max(16, int(w_btn.w)), max(16, int(w_btn.h))
+            base_bg = self._bg_pil_orig.resize((max(1080, self.bg_canvas.winfo_width()), max(720, self.bg_canvas.winfo_height())), Image.Resampling.LANCZOS)
+            crop = base_bg.crop((bx, by, bx + bw, by + bh)).convert("RGBA")
+            im_i = Image.open(p_png).convert("RGBA").resize((max(24, bw - 2), max(24, bh - 2)), Image.Resampling.LANCZOS)
+            crop.alpha_composite(im_i, ((bw - im_i.width) // 2, (bh - im_i.height) // 2))
+            rgb_n = crop.convert("RGB")
+            w_btn.img_norm = ImageTk.PhotoImage(rgb_n)
+            w_btn.img_hov = ImageTk.PhotoImage(ImageEnhance.Brightness(rgb_n).enhance(1.35))
+            w_btn.c.itemconfigure(w_btn.img_id, image=w_btn.img_norm)
+
+    def _recarregar_ui_layout(self):
+        layout_path = os.path.join(self.game_dir, "img", "ui_layout.json")
+        if not os.path.exists(layout_path):
+            return
+        try:
+            with open(layout_path, "r", encoding="utf-8") as f:
+                lay = json.load(f)
+            self._zonas_dica = []
+            for attr_name, cfg in lay.items():
+                nx, ny, nw, nh = int(cfg["x"]), int(cfg["y"]), int(cfg["w"]), int(cfg["h"])
+                if attr_name in ("btn_ui", "btn_manual"):
+                    obj_ic = getattr(self, "_ico_ui_obj" if attr_name == "btn_ui" else "_ico_man_obj", None)
+                    if obj_ic:
+                        from PIL import Image, ImageTk, ImageEnhance
+                        im_i = Image.open(obj_ic["png"]).convert("RGBA").resize((max(24, nw - 2), max(24, nh - 2)), Image.Resampling.LANCZOS)
+                        obj_ic["tk_n"] = ImageTk.PhotoImage(im_i)
+                        obj_ic["tk_h"] = ImageTk.PhotoImage(ImageEnhance.Brightness(im_i).enhance(1.35))
+                        self.bg_canvas.itemconfigure(obj_ic["iid"], image=obj_ic["tk_n"])
+                        self.bg_canvas.coords(obj_ic["iid"], nx + nw // 2, ny + nh // 2)
+                        self.bg_canvas.coords(obj_ic["rid"], nx, ny, nx + nw, ny + nh)
+                if attr_name == "mini_rk" and hasattr(self, "_mini_rk_id"):
+                    self.bg_canvas.coords(self._mini_rk_id, nx + nw // 2, ny + nh // 2)
+                    self._mini_rk_size = (max(16, nw), max(12, nh))
+                    self._atualizar_mini_emblema_zod(getattr(self, "_ultimo_mini_pat", "NONE"))
+                if attr_name == "btn_hist" and hasattr(self, "_hist_border"):
+                    self.bg_canvas.coords(self._hist_border, nx, ny, nx+nw, ny+nh)
+                elif attr_name == "btn_rec_prev" and hasattr(self, "_s_prev"):
+                    self.bg_canvas.coords(self._s_prev, nx, ny, nx+nw, ny+nh)
+                    self.bg_canvas.coords(self._t_prev, nx+nw//2, ny+nh//2)
+                elif attr_name == "btn_rec_next" and hasattr(self, "_s_next"):
+                    self.bg_canvas.coords(self._s_next, nx, ny, nx+nw, ny+nh)
+                    self.bg_canvas.coords(self._t_next, nx+nw//2, ny+nh//2)
+                w_obj = getattr(self, attr_name, None)
+                if w_obj is not None:
+                    if isinstance(w_obj, CanvasTransparentButton):
+                        w_obj.place(x=nx, y=ny, width=nw, height=nh)
+                        ch = getattr(w_obj, "_dica_chave", None)
+                        if ch:
+                            self._zonas_dica.append((w_obj.x, w_obj.y, w_obj.x + w_obj.w, w_obj.y + w_obj.h, ch))
+                    elif hasattr(w_obj, "sh") and hasattr(w_obj, "id"):
+                        w_obj.place(x=nx, y=ny, width=nw)
+                    else:
+                        try:
+                            w_obj.configure(width=nw, height=nh)
+                        except Exception:
+                            pass
+                        w_obj.place(x=nx, y=ny)
+            for attr_name, cfg in sorted(lay.items(), key=lambda item: item[1].get("z", 10)):
+                w_obj = getattr(self, attr_name, None)
+                if isinstance(w_obj, CanvasTransparentButton) and "alpha" in cfg:
+                    a = float(cfg["alpha"])
+                    if a < 0.99 and hasattr(w_obj, "img_norm") and w_obj.bg_pil is not None:
+                        from PIL import Image, ImageTk
+                        crop = w_obj.bg_pil.crop((w_obj.x, w_obj.y, w_obj.x + w_obj.w, w_obj.y + w_obj.h))
+                        escuro = Image.new("RGB", crop.size, (14, 16, 20))
+                        blended = Image.blend(crop, escuro, max(0.0, min(0.95, 1.0 - a)))
+                        w_obj.img_norm = ImageTk.PhotoImage(blended)
+                        w_obj.c.itemconfigure(w_obj.img_id, image=w_obj.img_norm)
+                elif w_obj is not None and hasattr(w_obj, "lift"):
+                    try: w_obj.lift()
+                    except Exception: pass
+            if hasattr(self, "lbl_relatorio"):
+                self.bg_canvas.tag_raise(self.lbl_relatorio.sh)
+                self.bg_canvas.tag_raise(self.lbl_relatorio.id)
+            if hasattr(self, 'lbl_motor'): self.bg_canvas.tag_raise(self.lbl_motor.sh); self.bg_canvas.tag_raise(self.lbl_motor.id)
+            if hasattr(self, 'lbl_monitor_alvo'): self.bg_canvas.tag_raise(self.lbl_monitor_alvo.sh); self.bg_canvas.tag_raise(self.lbl_monitor_alvo.id)
+            self.after(10, self._desenhar_icones_topo)
+        except Exception:
+            pass
+
+    def t(self, chave):
+        lang = self.progresso.get("idioma", "PT-BR")
+        return IDIOMAS.get(lang, IDIOMAS["PT-BR"]).get(chave, chave)
+
+    def mudar_idioma(self, novo_lang):
+        self.progresso["idioma"] = novo_lang
+        self._idioma_atual = novo_lang
+        self.salvar_progresso()
+        self.aplicar_idioma()
+        self.atualizar_lista_mapas()
+
+    def aplicar_idioma(self):
+        self.lbl_tatico.configure(text=self.t("mapa_tatico"))
+        self.btn_rst.configure(text=self.t("reset"))
+        self.lbl_s1.configure(text=self.t("sec1"))
+        self.chk_livre.configure(text=self.t("livre"))
+        self.rb_c.configure(text=self.t("seguir"))
+        self.rb_f.configure(text=self.t("escolher"))
+        self.btn_video.configure(text=self.t("ver_vid"))
+        self.lbl_s2.configure(text=self.t("sec2"))
+        self.lbl_dif.configure(text=self.t("dif"))
+        self.lbl_mapa.configure(text=self.t("mapa_lbl"))
+        self.lbl_exe.configure(text=self.t("exe"))
+        self.lbl_bot.configure(text=self.t("bots"))
+        self.lbl_jog.configure(text=self.t("jog"))
+        self.lbl_res.configure(text=self.t("res_lbl"))
+        if hasattr(self, "lbl_motor"): self.lbl_motor.configure(text=self.t("motor_lbl"))
+        self.lbl_s3.configure(text=self.t("sec3"))
+        self.chk_win.configure(text=self.t("win"))
+        self.chk_nomusic.configure(text=self.t("nomus"))
+        self.chk_videos.configure(text=self.t("vid"))
+        self.lbl_s4.configure(text=self.t("sec4"))
+        self.chk_cursor.configure(text=self.t("cur"))
+        self.chk_noopengl.configure(text=self.t("noogl"))
+        self.chk_nosound.configure(text=self.t("nosnd"))
+        self.lbl_s5.configure(text=self.t("sec5"))
+        self.r_s.configure(text=self.t("solo"))
+        self.r_h.configure(text=self.t("host"))
+        self.r_j.configure(text=self.t("join"))
+        self.btn_cmd.configure(text="...")
+        self.btn_ed.configure(text=self.t("btn_ed"))
+        if hasattr(self, "btn_params"): self.btn_params.configure(text=self.t("btn_params"))
+        if hasattr(self, "btn_genmap"): self.btn_genmap.configure(text=self.t("btn_genmap"))
+        if hasattr(self, "cb_mec"):
+            _m_vals = [self.t("mec_zod"), self.t("mec_dos"), self.t("mec_cust")]
+            _m_cur = self.cb_mec.get()
+            _m_idx = 1 if "1996" in _m_cur else (2 if _m_cur in ("Personalizado", "Custom", "Benutzerdef.", "Svoy", "Personnalise", "Personalizz.") else 0)
+            self.cb_mec.configure(values=_m_vals)
+            self.cb_mec.set(_m_vals[_m_idx])
+        self.btn_lg.configure(text=self.t("btn_log"))
+        self.btn_sb.configure(text=self.t("btn_ab"))
+        self.btn_sair.configure(text=self.t("btn_sair"))
+        self.lbl_ajuda.configure(text=self.t("info_padrao"))
+        for cb, chave in [(self.cb_dif, "difs"), (self.cb_cor, "cores"), (self.cb_bots, "bots_op")]:
+            vals = self.t(chave)
+            if isinstance(vals, list) and len(vals) == 4:
+                cur_vals = cb.cget("values")
+                idx = cur_vals.index(cb.get()) if cb.get() in cur_vals else 0
+                cb.configure(values=vals)
+                cb.set(vals[idx])
+        _lang_cur = self.progresso.get("idioma", "PT-BR")
+        _i18n_res = {
+            "PT-BR": ("Auto (Tela do Launcher)", "Monitor"),
+            "EN":    ("Auto (Launcher Screen)", "Display"),
+            "ES":    ("Auto (Pantalla del Launcher)", "Monitor"),
+            "DE":    ("Auto (Launcher-Bildschirm)", "Bildschirm"),
+            "RU":    ("Auto (Ekran launchera)", "Monitor"),
+            "FR":    ("Auto (Ecran du Launcher)", "Ecran"),
+            "IT":    ("Auto (Schermo Launcher)", "Schermo"),
+        }
+        _auto_lbl, _mon_lbl = _i18n_res.get(_lang_cur, _i18n_res["EN"])
+        if hasattr(self, "cb_res"):
+            _cur_v = self.cb_res.cget("values")
+            _idx_r = _cur_v.index(self.res.get()) if self.res.get() in _cur_v else 0
+            _mons_r = self._listar_monitores_win32()
+            _novas_res = [_auto_lbl]
+            for _rs in ["1024x768", "800x600", "640x480"]:
+                for _m in _mons_r:
+                    _novas_res.append(f"{_mon_lbl} {_m['idx']+1}: {_rs}")
+            self.cb_res.configure(values=_novas_res)
+            self.res.set(_novas_res[min(_idx_r, len(_novas_res) - 1)])
+        self._atualizar_label_monitor()
+        self.alternar_modo_rede()
+
+    def mostrar_sobre(self):
+        from z95_about import abrir_janela_sobre
+        abrir_janela_sobre(self, self.progresso.get("idioma", "PT-BR"))
+
+    def abrir_manual_pdf(self):
+        pdf = os.path.join(self.game_dir, "manuals", "Manual_Z95_EN.pdf")
+        if os.path.exists(pdf):
+            os.startfile(pdf)
+
+    def mostrar_comandos_chat(self):
+        from z95_about import abrir_janela_comandos_chat
+        abrir_janela_comandos_chat(self, self.progresso.get("idioma", "PT-BR"))
+
+    def alternar_modo_rede(self):
+        t = self.tipo_jogo.get()
+        if t == "join":
+            self.ent_ip.configure(state="normal"); self.cb_mapas.configure(state="disabled"); self.cb_bots.configure(state="disabled"); self.btn_iniciar.configure(text=self.t("btn_iniciar"))
+        elif t == "host":
+            self.ent_ip.configure(state="disabled"); self.cb_mapas.configure(state="normal"); self.cb_bots.configure(state="normal"); self.modo.set("fase"); self.chk_livre.select(); self.atualizar_lista_mapas(); self.btn_iniciar.configure(text=self.t("btn_iniciar"))
+        else:
+            self.ent_ip.configure(state="disabled"); self.cb_mapas.configure(state="normal"); self.cb_bots.configure(state="normal"); self.btn_iniciar.configure(text=self.t("btn_iniciar"))
+
+    def ao_redimensionar_mapa(self, event):
+        w_card = max(240, event.width)
+        if getattr(self, "raw_banner", None) and hasattr(self, "lbl_banner"):
+            h_ban = int(w_card * (self.raw_banner.height / self.raw_banner.width))
+            b_res = self.raw_banner.resize((w_card, h_ban), Image.Resampling.LANCZOS)
+            self.img_banner = ctk.CTkImage(light_image=b_res, dark_image=b_res, size=(w_card, h_ban))
+            self.lbl_banner.configure(image=self.img_banner)
+        w = max(200, event.width - 24)
+        h = max(200, event.height - 95)
+        uw, uh = self.ultimo_tamanho_mapa
+        if abs(w - uw) > 8 or abs(h - uh) > 8:
+            self.ultimo_tamanho_mapa = (w, h)
+            img_m = self.obter_imagem_mapa_dinamica(self.mapa_atual_arq, w, h)
+            if img_m:
+                pass
+
+    def atualizar_lista_mapas(self):
+        modo_livre = (self.chk_livre.get() == 1)
+        max_f = self.progresso.get("max_fase", 0)
+        zerado = self.progresso.get("zerado", False)
+        self.mapas_disponiveis = {}
+
+        for i, (arq, titulo, planeta, intro, win, lost) in enumerate(CAMPANHA_FASES):
+            liberado = modo_livre or (i <= max_f)
+            venceu = modo_livre or (i < max_f) or zerado
+            rec = self.progresso.get("recordes", {}).get(arq)
+            sufixo = f" [{rec['patente']} - {rec['tempo']}]" if rec else ""
+            status = self.t("tag_lib") if liberado else self.t("tag_bloq")
+            self.mapas_disponiveis[f"{status} {titulo}{sufixo}"] = {"arq": arq, "titulo": titulo, "planeta": planeta, "idx": i, "liberado": liberado, "venceu": venceu, "win_vids": win, "intro_vids": intro, "lost_vids": lost}
+
+        camp_arqs = {m[0] for m in CAMPANHA_FASES}
+        todos_maps = set()
+        for patt in [os.path.join(self.game_dir, "maps", "*.map"), os.path.join(self.game_dir, "*.map")]:
+            for p_m in glob.glob(patt):
+                bn = os.path.basename(p_m)
+                if bn not in camp_arqs:
+                    todos_maps.add(bn)
+        extras = sorted(todos_maps)
+        extras_liberados = modo_livre or zerado
+        for ext in extras:
+            is_custom = not ext.startswith("p02_bb_orig")
+            lib_item = True if is_custom else extras_liberados
+            status = "[CUSTOM]" if is_custom else (self.t("tag_ext_lib") if lib_item else self.t("tag_ext_bloq"))
+            nome_ext = f"L{ext.replace('p02_bb_orig', '').replace('.map', '')}: Expansion ({ext})" if not is_custom else f"User Map ({ext})"
+            self.mapas_disponiveis[f"{status} {nome_ext}"] = {"arq": ext, "titulo": nome_ext, "planeta": "desert", "idx": -1, "liberado": lib_item, "venceu": False, "win_vids": [], "intro_vids": [], "lost_vids": []}
+
+        opcoes = list(self.mapas_disponiveis.keys())
+        self.cb_mapas.configure(values=opcoes)
+        atual = opcoes[min(max_f, len(CAMPANHA_FASES) - 1)]
+        self.cb_mapas.set(atual)
+        self.ao_selecionar_mapa(atual)
+
+    def ao_escolher_no_menu(self, escolha):
+        self.minimap_zoom = 1.0
+        self.modo.set("fase")
+        self.ao_selecionar_mapa(escolha)
+
+    def ao_selecionar_mapa(self, escolha):
+        self.minimap_zoom = 1.0
+        info = self.mapas_disponiveis.get(escolha)
+        if not info: return
+        self.mapa_atual_arq = info["arq"]
+        self.btn_video.configure(state="normal" if (info["venceu"] and info["win_vids"]) else "disabled")
+        mp = self._resolver_caminho_mapa(self.mapa_atual_arq)
+        self._atualizar_mapa_embutido(mp)
+        rec = self.progresso.get("recordes", {}).get(info["arq"])
+        if rec:
+            rec_txt = f"{rec['patente']} ({rec['tempo']})"
+            c_txt = rec.get("construidas", "-")
+            d_txt = rec.get("destruidas", "-")
+            self.lbl_relatorio.configure(text=self.t("rec_fmt").format(t=info["titulo"], p=rec["patente"], df=rec.get("dificuldade", "-"), tm=rec["tempo"], c=c_txt, d=d_txt))
+        else:
+            rec_txt = self.t("rec_vazio")
+            self.lbl_relatorio.configure(text=self.t("rec_nenhum").format(t=info["titulo"]))
+        pat_atual = rec.get("patente", "NONE").split()[0].lower() if (rec and rec.get("patente")) else "none"
+        rk_path = os.path.join(self.game_dir, "img", "ranks", f"rank_{pat_atual}.png")
+        if not os.path.exists(rk_path):
+            rk_path = os.path.join(self.game_dir, "img", "ranks", "rank_none.png")
+        if os.path.exists(rk_path) and hasattr(self, "lbl_rank_icon"):
+            _rk_img = Image.open(rk_path).resize((76, 46), Image.Resampling.LANCZOS)
+            _rk_ctk = ctk.CTkImage(light_image=_rk_img, dark_image=_rk_img, size=(76, 46))
+            self.lbl_rank_icon.configure(image=_rk_ctk)
+            self.lbl_rank_icon.image = _rk_ctk
+        st_txt = self.t("st_lib") if info["liberado"] else self.t("st_bloq")
+        pat_k = rec.get('patente', 'NONE').split()[0].lower() if (rec and rec.get('patente')) else 'none'
+        rk_file = os.path.join(self.game_dir, 'img', 'ranks', f'rank_{pat_k}.png')
+        if not os.path.exists(rk_file): rk_file = os.path.join(self.game_dir, 'img', 'ranks', 'rank_none.png')
+        if os.path.exists(rk_file) and hasattr(self, 'lbl_rank_icon'):
+            _rki = Image.open(rk_file).resize((76, 46), Image.Resampling.LANCZOS)
+            _rkc = ctk.CTkImage(light_image=_rki, dark_image=_rki, size=(76, 46))
+            self.lbl_rank_icon.configure(image=_rkc)
+            self.lbl_rank_icon.image = _rkc
+        self.lbl_missao_info.configure(text=self.t("mis_fmt").format(t=info["titulo"], pl=info["planeta"].upper(), st=st_txt, rc=rec_txt))
+        self._atualizar_mini_emblema_zod(rec.get("patente", "NONE") if rec else "NONE")
+
+    def assistir_video_selecionado(self):
+        info = self.mapas_disponiveis.get(self.cb_mapas.get())
+        if info and info["win_vids"]:
+            self._mon_capturado = None
+            self._mon_capturado = self.obter_monitor_ativo()
+            self._modo_janela = (self.chk_win.get() == 1)
+            self._idioma_atual = self.progresso.get("idioma", "PT-BR")
+            mx, my, mw, mh = self.obter_monitor_ativo()
+            os.environ["Z95_MON_RECT"] = f"{mx},{my},{mw},{mh}"
+            self.withdraw()
+            try:
+                self.tocar_videos(info["intro_vids"] + info["win_vids"], forcar=True)
+            finally:
+                self.deiconify()
+
+    def _listar_monitores_win32(self):
+        import ctypes
+        from ctypes import wintypes
+        class RECT(ctypes.Structure):
+            _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long), ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+        class MONITORINFO(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", RECT), ("rcWork", RECT), ("dwFlags", wintypes.DWORD)]
+        lista = []
+        try:
+            user32 = ctypes.windll.user32
+            MONENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HMONITOR, wintypes.HDC, ctypes.POINTER(RECT), wintypes.LPARAM)
+            def _enum_cb(hm, hdc, lprc, lp):
+                mi = MONITORINFO(); mi.cbSize = ctypes.sizeof(MONITORINFO)
+                if user32.GetMonitorInfoW(hm, ctypes.byref(mi)):
+                    rm, rw = mi.rcMonitor, mi.rcWork
+                    lista.append({
+                        "idx": len(lista),
+                        "hmon": hm,
+                        "full": (rm.left, rm.top, rm.right - rm.left, rm.bottom - rm.top),
+                        "work": (rw.left, rw.top, rw.right - rw.left, rw.bottom - rw.top),
+                        "prim": bool(mi.dwFlags & 1)
+                    })
+                return True
+            user32.EnumDisplayMonitors(None, None, MONENUMPROC(_enum_cb), 0)
+        except Exception:
+            pass
+        if not lista:
+            w, h = self.winfo_screenwidth(), self.winfo_screenheight()
+            lista.append({"idx": 0, "hmon": None, "full": (0, 0, w, h), "work": (0, 0, w, h), "prim": True})
+        return lista
+
+    def obter_monitor_ativo(self):
+        if getattr(self, "_mon_capturado", None):
+            return self._mon_capturado
+        import ctypes
+        from ctypes import wintypes
+        class RECT(ctypes.Structure):
+            _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long), ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+        mons = self._listar_monitores_win32()
+        escolhido = None
+        sel_res = self.res.get().strip() if hasattr(self, "res") else "Auto"
+        if ":" in sel_res and not sel_res.startswith("Auto"):
+            try:
+                num = int(sel_res.split(":")[0].split()[-1]) - 1
+                if 0 <= num < len(mons):
+                    escolhido = mons[num]
+            except Exception:
+                pass
+        if escolhido is None:
+            try:
+                user32 = ctypes.windll.user32
+                rc_win = RECT()
+                hwnd_top = user32.GetParent(self.winfo_id()) or self.winfo_id()
+                if user32.GetWindowRect(hwnd_top, ctypes.byref(rc_win)) and (rc_win.right - rc_win.left) > 100:
+                    lx = (rc_win.left + rc_win.right) // 2
+                    ly = (rc_win.top + rc_win.bottom) // 2
+                else:
+                    lx = self.winfo_rootx() + (self.winfo_width() // 2)
+                    ly = self.winfo_rooty() + (self.winfo_height() // 2)
+                user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+                hmon = user32.MonitorFromPoint(wintypes.POINT(int(lx), int(ly)), 2)
+                escolhido = next((m for m in mons if m["hmon"] == hmon), mons[0])
+            except Exception:
+                escolhido = mons[0]
+
+        mon_idx = escolhido["idx"]
+        fx, fy, fw, fh = escolhido["full"]
+        wx, wy, ww, wh = escolhido["work"]
+        os.environ["SDL_VIDEO_FULLSCREEN_DISPLAY"] = str(mon_idx)
+        os.environ["SDL_VIDEO_WINDOW_POS"] = f"{int(fx + 50)},{int(fy + 50)}"
+        os.environ["Z95_MON_FULL"] = f"{fx},{fy},{fw},{fh}"
+        _lang_m = self.progresso.get("idioma", "PT-BR") if hasattr(self, "progresso") else "PT-BR"
+        _i18n_mon = {
+            "PT-BR": ("Monitor", "Principal", "Secundario"),
+            "EN":    ("Display", "Primary", "Secondary"),
+            "ES":    ("Monitor", "Principal", "Secundario"),
+            "DE":    ("Bildschirm", "Primar", "Sekundar"),
+            "RU":    ("Monitor", "Osnovnoy", "Dopoln."),
+            "FR":    ("Ecran", "Principal", "Secondaire"),
+            "IT":    ("Schermo", "Principale", "Secondario"),
+        }
+        _w_mon, _w_pri, _w_sec = _i18n_mon.get(_lang_m, _i18n_mon["EN"])
+        is_prim = _w_pri if escolhido["prim"] else _w_sec
+        self._info_tela_str = f"{_w_mon} {mon_idx + 1} ({is_prim} {fw}x{fh})"
+        return (wx, wy, ww, wh)
+
+    def _atualizar_label_monitor(self, event=None):
+        try:
+            self._mon_capturado = None
+            self.obter_monitor_ativo()
+            txt_m = getattr(self, "_info_tela_str", "")
+            if txt_m and hasattr(self, "lbl_monitor_alvo"):
+                self.lbl_monitor_alvo.configure(text=txt_m)
+        except Exception:
+            pass
+
+    def resolver_resolucao_jogo(self, mw, mh):
+        sel = self.res.get().strip()
+        if sel.startswith("Auto"):
+            max_w, max_h = 1060, 988
+            try:
+                info_m = self.mapas_disponiveis.get(self.cb_mapas.get())
+                if info_m:
+                    mp = self._resolver_caminho_mapa(info_m["arq"])
+                    if os.path.exists(mp):
+                        with open(mp, "rb") as fm:
+                            hdr = fm.read(16)
+                        if len(hdr) >= 12:
+                            w_t, h_t = struct.unpack("<II", hdr[4:12])
+                            if 20 <= w_t <= 200 and 20 <= h_t <= 200:
+                                max_w = w_t * 16 + 100
+                                max_h = h_t * 16 + 28
+            except Exception:
+                pass
+            pad_h = 84 if self.chk_win.get() == 1 else 0
+            rw = min(max_w, max(640, mw - (8 if self.chk_win.get() == 1 else 0)))
+            rh = min(max_h, max(480, mh - pad_h))
+            return (f"{rw}x{rh}", rw, rh)
+        m_res = re.search(r"(\d+)\s*x\s*(\d+)", sel)
+        if m_res:
+            rw, rh = int(m_res.group(1)), int(m_res.group(2))
+            return (f"{rw}x{rh}", rw, rh)
+        return "1280x720", 1280, 720
+
+    def tocar_videos(self, lista_jv, forcar=False):
+        if not forcar and not getattr(self, "_videos_ativos", True):
+            return
+        try:
+            import cv2, pygame, imageio_ffmpeg
+            os.environ.pop("SDL_VIDEODRIVER", None)
+        except Exception:
+            return
+
+        lang = self.progresso.get("idioma", "PT-BR")
+        base_dir = os.path.join(self.cuts_dir, "BASE")
+        arquivos_validos = []
+        for vid in lista_jv:
+            stem = os.path.splitext(vid)[0].lower()
+            cand_jvi = os.path.join(base_dir, stem + ".mp4")
+            cand_mp4_lang = os.path.join(self.cuts_dir, lang, stem + ".mp4")
+            cand_mp4_en = os.path.join(self.cuts_dir, "EN", stem + ".mp4")
+            vid_src = cand_jvi if os.path.exists(cand_jvi) else (cand_mp4_lang if os.path.exists(cand_mp4_lang) else cand_mp4_en)
+
+            cand_ogg_lang = os.path.join(self.cuts_dir, lang, stem + ".ogg")
+            cand_ogg_en = os.path.join(self.cuts_dir, "EN", stem + ".ogg")
+            aud_src = cand_ogg_lang if os.path.exists(cand_ogg_lang) else (cand_ogg_en if os.path.exists(cand_ogg_en) else None)
+
+            if os.path.exists(vid_src):
+                arquivos_validos.append((vid_src, aud_src, stem))
+
+        if not arquivos_validos:
+            return
+
+        try: pygame.display.quit()
+        except Exception: pass
+        time.sleep(0.15)
+        try: pygame.display.init()
+        except Exception: return
+        try: pygame.mixer.init()
+        except Exception: pass
+
+        fullscreen = not getattr(self, "_modo_janela", False)
+        mx, my = 0, 0
+        if fullscreen:
+            mon_env = os.environ.get("Z95_MON_FULL", os.environ.get("Z95_MON_RECT", ""))
+            if mon_env and len(mon_env.split(",")) == 4:
+                mx, my, sw, sh = [int(v) for v in mon_env.split(",")]
+            else:
+                info_tela = pygame.display.Info()
+                mx, my, sw, sh = 0, 0, info_tela.current_w, info_tela.current_h
+            os.environ["SDL_VIDEO_WINDOW_POS"] = f"{mx},{my}"
+            screen = pygame.display.set_mode((sw, sh), pygame.NOFRAME)
+        else:
+            sw, sh = 800, 600
+            screen = pygame.display.set_mode((sw, sh))
+        try:
+            import ctypes
+            hw_v = pygame.display.get_wm_info().get("window")
+            if hw_v:
+                ctypes.windll.user32.ShowWindow(hw_v, 9)
+                if fullscreen:
+                    ctypes.windll.user32.SetWindowPos.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint]
+                    ctypes.windll.user32.SetWindowPos(hw_v, ctypes.c_void_p(-1), int(mx), int(my), int(sw), int(sh), 0x0040)
+                ctypes.windll.user32.SetForegroundWindow(hw_v)
+        except Exception:
+            pass
+
+        pygame.display.set_caption("Z95: Expansion Kit - Cutscene")
+        pygame.mouse.set_visible(False)
+        screen.fill((0, 0, 0))
+        pygame.display.flip()
+        pygame.event.clear()
+
+        ff = imageio_ffmpeg.get_ffmpeg_exe()
+        tmp_vid_avi = os.path.join(self.data_dir, "_tmp_cutscene.avi")
+        tmp_ogg = os.path.join(self.data_dir, "_tmp_cutscene.ogg")
+        sair_todos = False
+
+        for idx_v, (vid_src, aud_src, titulo) in enumerate(arquivos_validos):
+            if sair_todos:
+                break
+            if not fullscreen:
+                pygame.display.set_caption(f"Z95 - {titulo} ({idx_v+1}/{len(arquivos_validos)})")
+
+            vid_para_abrir = vid_src
+            if vid_src.lower().endswith(".jvi"):
+                subprocess.run([ff, "-y", "-loglevel", "quiet", "-i", vid_src, "-an", "-c:v", "mjpeg", "-q:v", "2", tmp_vid_avi], creationflags=0x08000000, timeout=15)
+                if os.path.exists(tmp_vid_avi):
+                    vid_para_abrir = tmp_vid_avi
+
+            cap = cv2.VideoCapture(vid_para_abrir)
+            if not cap.isOpened():
+                continue
+
+            audio_ok = False
+            try:
+                if aud_src and os.path.exists(aud_src):
+                    pygame.mixer.music.load(aud_src)
+                    pygame.mixer.music.play()
+                    audio_ok = True
+                else:
+                    subprocess.run([ff, "-y", "-loglevel", "quiet", "-i", vid_src, "-vn", "-c:a", "libvorbis", tmp_ogg], creationflags=0x08000000, timeout=8)
+                    if os.path.exists(tmp_ogg):
+                        pygame.mixer.music.load(tmp_ogg)
+                        pygame.mixer.music.play()
+                        audio_ok = True
+            except Exception:
+                pass
+
+            fps = cap.get(cv2.CAP_PROP_FPS)
+            if not fps or fps <= 1 or fps > 60:
+                fps = 12.5
+            delay = 1.0 / fps
+
+            t0 = time.perf_counter()
+            t_inicio_vid = t0
+            frame_idx = 0
+            pular_atual = False
+
+            nh = sh
+            nw = int(sh * (4.0 / 3.0)) if fullscreen else sw
+            ox = (sw - nw) // 2
+
+            pygame.event.clear()
+
+            while not pular_atual:
+                for ev in pygame.event.get():
+                    if ev.type == pygame.QUIT:
+                        pular_atual = True
+                        sair_todos = True
+                    elif ev.type == pygame.KEYDOWN and (time.perf_counter() - t_inicio_vid) >= 0.8:
+                        if ev.key == pygame.K_ESCAPE:
+                            pular_atual = True
+                            sair_todos = True
+                        elif ev.key == pygame.K_SPACE:
+                            pular_atual = True
+
+                ret, frame = cap.read()
+                if not ret:
+                    break
+
+                frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                frame_up = cv2.resize(frame_rgb, (nw, nh), interpolation=cv2.INTER_LANCZOS4)
+                blur = cv2.GaussianBlur(frame_up, (0, 0), 1.2)
+                frame_resized = cv2.addWeighted(frame_up, 1.35, blur, -0.35, 0)
+                surf = pygame.surfarray.make_surface(frame_resized.swapaxes(0, 1))
+                screen.fill((0, 0, 0))
+                screen.blit(surf, (ox, 0))
+                pygame.display.flip()
+
+                frame_idx += 1
+                alvo = t0 + (frame_idx * delay)
+                restante = alvo - time.perf_counter()
+                if restante > 0:
+                    time.sleep(restante)
+
+            cap.release()
+            if audio_ok:
+                try:
+                    pygame.mixer.music.stop()
+                    pygame.mixer.music.unload()
+                except Exception:
+                    pass
+            screen.fill((0, 0, 0))
+            pygame.display.flip()
+
+        pygame.mouse.set_visible(True)
+        try:
+            if getattr(self, "_cortina_ref", None):
+                self._cortina_ref.deiconify()
+                if not self._usando_sdl3():
+                    self._cortina_ref.lift()
+                    self._cortina_ref.attributes("-topmost", True)
+                self._cortina_ref.update()
+        except Exception: pass
+        try: pygame.mixer.quit()
+        except Exception: pass
+        try: pygame.display.quit()
+        except Exception: pass
+
+    def _atualizar_mini_emblema_zod(self, pat_str):
+        self._ultimo_mini_pat = pat_str
+        try:
+            from PIL import Image, ImageTk
+            pk = pat_str.split()[0].lower() if pat_str else "none"
+            rkp = os.path.join(self.game_dir, "img", "ranks", f"rank_{pk}.png")
+            if not os.path.exists(rkp):
+                rkp = os.path.join(self.game_dir, "img", "ranks", "rank_none.png")
+            if os.path.exists(rkp) and hasattr(self, "_mini_rk_id"):
+                self._mini_rk_tk = ImageTk.PhotoImage(Image.open(rkp).resize(getattr(self, "_mini_rk_size", (50, 30)), Image.Resampling.LANCZOS))
+                self.bg_canvas.itemconfigure(self._mini_rk_id, image=self._mini_rk_tk)
+                self.bg_canvas.tag_raise(self._mini_rk_id)
+        except Exception:
+            pass
+
+    def _navegar_recordes(self, delta):
+        recordes = self.progresso.get("recordes", {})
+        chaves = [arq for arq, _, _, _, _, _ in CAMPANHA_FASES if arq in recordes]
+        if not chaves:
+            chaves = list(recordes.keys())
+        if not chaves:
+            return
+        self._rec_idx = (getattr(self, "_rec_idx", 0) + delta) % len(chaves)
+        arq = chaves[self._rec_idx]
+        rc = recordes[arq]
+        tit = next((t for a, t, _, _, _, _ in CAMPANHA_FASES if a == arq), arq)
+        pat = rc.get("patente", "NONE")
+        df = rc.get("dificuldade", "-")
+        tm = rc.get("tempo", "--:--")
+        self.lbl_relatorio.configure(text=self.t("rec_fmt").format(t=tit, p=pat, df=df, tm=tm), fill="#82E0AA"); self._atualizar_mini_emblema_zod(pat); self.bg_canvas.tag_raise(self.lbl_relatorio.sh); self.bg_canvas.tag_raise(self.lbl_relatorio.id)
+
+
+    def abrir_historico_recordes(self):
+        if getattr(self, "_hist_win", None) and self._hist_win.winfo_exists():
+            self._hist_win.lift(); return
+        import tkinter as tk
+        from PIL import Image, ImageTk
+        top = ctk.CTkToplevel(self)
+        self._hist_win = top
+        top.title("Z95 - Historico de Partidas, Melhores Tempos & Patentes")
+        top.geometry("820x560")
+        top.configure(fg_color="#0F1115")
+        top.transient(self)
+
+        recordes = self.progresso.get("recordes", {})
+        hist = self.progresso.get("historico", [])
+        vitorias = sum(1 for h in hist if h.get("resultado") == "VITORIA")
+        hdr = ctk.CTkFrame(top, fg_color="#191D24", border_width=1, border_color="#D4AC0D")
+        hdr.pack(fill="x", padx=14, pady=(12, 8))
+        ctk.CTkLabel(hdr, text=f"ARQUIVO DE COMBATE  |  FASES VENCIDAS: {len(recordes)}/20  |  BATALHAS: {len(hist)} ({vitorias} VITORIAS)", font=("Bahnschrift", 14, "bold"), text_color="#FFD54F").pack(padx=14, pady=10)
+
+        bar = ctk.CTkFrame(top, fg_color="transparent")
+        bar.pack(fill="x", padx=14, pady=(0, 6))
+        frm = tk.Frame(top, bg="#12151A", highlightbackground="#343B46", highlightthickness=1)
+        frm.pack(fill="both", expand=True, padx=14, pady=4)
+        sb = tk.Scrollbar(frm); sb.pack(side="right", fill="y")
+        cnv = tk.Canvas(frm, bg="#12151A", highlightthickness=0, yscrollcommand=sb.set)
+        cnv.pack(side="left", fill="both", expand=True)
+        sb.config(command=cnv.yview)
+        cnv.bind("<MouseWheel>", lambda e: cnv.yview_scroll(int(-e.delta/120), "units"))
+
+        rk_tk = {}
+        def _get_tk_rk(pk):
+            if pk not in rk_tk:
+                rkp = os.path.join(self.game_dir, "img", "ranks", f"rank_{pk}.png")
+                if not os.path.exists(rkp): rkp = os.path.join(self.game_dir, "img", "ranks", "rank_none.png")
+                rk_tk[pk] = ImageTk.PhotoImage(Image.open(rkp).resize((54, 32), Image.Resampling.LANCZOS)) if os.path.exists(rkp) else None
+            return rk_tk[pk]
+        self._hist_imgs = rk_tk
+
+        def _render_aba(modo):
+            cnv.delete("all")
+            b_rec.configure(fg_color="#9A7D0A" if modo == "rec" else "#1C2026")
+            b_hst.configure(fg_color="#9A7D0A" if modo == "hst" else "#1C2026")
+            y = 8
+            if modo == "rec":
+                for arq, tit, pl, _, _, _ in CAMPANHA_FASES:
+                    rc = recordes.get(arq)
+                    cnv.create_rectangle(8, y, 764, y+38, fill="#1C2129" if rc else "#16191F", outline="#2C323B")
+                    pat = rc.get("patente", "NONE") if rc else "NONE"
+                    im = _get_tk_rk(pat.split()[0].lower())
+                    if im: cnv.create_image(16, y+3, anchor="nw", image=im)
+                    cnv.create_text(82, y+19, anchor="w", text=f"{tit} ({pl.upper()})", font=("Bahnschrift", 11, "bold"), fill="#EAECEE" if rc else "#7F8C8D")
+                    info_t = f"Patente: {pat}   |   Melhor Tempo: {rc.get('tempo','-')}   |   Dif: {rc.get('dificuldade','-')}" if rc else "Ainda nao conquistada"
+                    cnv.create_text(340, y+19, anchor="w", text=info_t, font=("Segoe UI", 10, "bold" if rc else "normal"), fill="#82E0AA" if rc else "#7F8C8D")
+                    y += 42
+            else:
+                if not hist:
+                    cnv.create_text(380, 60, text="Nenhuma partida registrada ainda.", font=("Segoe UI", 12), fill="#BDC3C7")
+                for item in hist[:80]:
+                    res = item.get("resultado", "ABANDONADO")
+                    cor_r = "#82E0AA" if res == "VITORIA" else ("#F1948A" if res == "DERROTA" else "#F5B041")
+                    cnv.create_rectangle(8, y, 764, y+32, fill="#1C2129", outline="#2C323B")
+                    cnv.create_text(18, y+16, anchor="w", text=f"{item.get('data','-')}  |  {res}  |  {item.get('titulo','-')}  |  Tempo: {item.get('tempo','-')} | Pat: {item.get('patente','-')} | Dif: {item.get('dificuldade','-')}", font=("Segoe UI", 10, "bold"), fill=cor_r)
+                    y += 36
+            cnv.config(scrollregion=(0, 0, 770, max(y + 10, 400)))
+            cnv.yview_moveto(0)
+
+        b_rec = ctk.CTkButton(bar, text="Melhores Tempos & Patentes", width=230, height=32, font=("Bahnschrift", 12, "bold"), command=lambda: _render_aba("rec"))
+        b_rec.pack(side="left", padx=(0, 8))
+        b_hst = ctk.CTkButton(bar, text="Historico de Partidas", width=200, height=32, font=("Bahnschrift", 12, "bold"), command=lambda: _render_aba("hst"))
+        b_hst.pack(side="left")
+        ctk.CTkButton(top, text="Fechar", width=140, height=34, font=("Bahnschrift", 12, "bold"), fg_color="#9A7D0A", hover_color="#B7950B", command=top.destroy).pack(pady=(6, 12))
+        _render_aba("rec")
+
+    def abrir_log(self):
+        log_path = os.path.join(self.data_dir, "batalha_debug_sdl3.log" if self._usando_sdl3() else "batalha_debug_sdl12.log")
+        if not os.path.exists(log_path):
+            messagebox.showinfo("Log da Batalha", "Nenhuma batalha registrada ainda nesta sessao.")
+            return
+        raw_lines = open(log_path, encoding="utf-8", errors="ignore").readlines()
+        meta = {"data": "-", "mapa": "-", "dif": "-", "cor": "-", "bots": "-"}
+        fim_info = {"resultado": "ENCERRADA / ABANDONADA", "tempo": "-", "construidas": "0", "perdidas": "0", "abatidos": "0", "flags_cap": "0", "flags_tot": "0", "patente": "N/A"}
+        eventos = []
+        cores_tag = {"REDE": "#82E0AA", "PRODUCAO": "#F4D03F", "BAIXA": "#F1948A", "COMBATE": "#5DADE2", "SISTEMA": "#85C1E9", "DESFECHO": "#FFD54F", "TERRITORIO": "#58D68D"}
+
+        for ln in raw_lines:
+            s = ln.strip()
+            if s.startswith("[META]"):
+                for parte in s[6:].split("|"):
+                    if "=" in parte:
+                        k, v = parte.strip().split("=", 1)
+                        meta[k.strip()] = v.strip()
+                eventos.append(("00:00", "SISTEMA", f"Missao iniciada em {meta['data']} ({meta['mapa']} | {meta['dif']})"))
+            elif s.startswith("[LOG|"):
+                partes = s[5:].split("]", 1)
+                cab = partes[0].split("|")
+                ts = cab[0] if len(cab) > 0 else "00:00"
+                tag = cab[1] if len(cab) > 1 else "SISTEMA"
+                desc = partes[1].strip() if len(partes) > 1 else ""
+                eventos.append((ts, tag, desc))
+            elif s.startswith("[FIM]"):
+                for parte in s[5:].split("|"):
+                    if "=" in parte:
+                        k, v = parte.strip().split("=", 1)
+                        fim_info[k.strip()] = v.strip()
+                r_txt = "VITORIA" if fim_info["resultado"] == "VITORIA" else ("DERROTA" if fim_info["resultado"] == "DERROTA" else "RECUO TATICO / ABANDONO")
+                fim_info["resultado"] = r_txt
+                eventos.append((fim_info["tempo"], "DESFECHO", f"Batalha encerrada: {r_txt} | Patente: {fim_info['patente']}"))
+            elif "[CLI-EXIT]" in s and fim_info["tempo"] == "-":
+                if "VITORIA" in s: fim_info["resultado"] = "VITORIA"
+                elif "DERROTA" in s: fim_info["resultado"] = "DERROTA"
+                else: fim_info["resultado"] = "RECUO TATICO / ABANDONO"
+
+        top = ctk.CTkToplevel(self)
+        top.title("Z95 - Historico & Relatorio da Ultima Batalha")
+        top.geometry("740x560")
+        top.configure(fg_color="#0F1115")
+        top.transient(self); top.grab_set()
+
+        hdr = ctk.CTkFrame(top, fg_color="#191D24", border_width=1, border_color="#D4AC0D")
+        hdr.pack(fill="x", padx=14, pady=(12, 8))
+        res_cor = "#82E0AA" if "VITORIA" in fim_info["resultado"] else ("#F1948A" if "DERROTA" in fim_info["resultado"] else "#F5B041")
+        ctk.CTkLabel(hdr, text=f"DESFECHO: {fim_info['resultado']}   |   TEMPO: {fim_info['tempo']}   |   PATENTE: {fim_info['patente']}", font=("Bahnschrift", 14, "bold"), text_color=res_cor).pack(anchor="w", padx=14, pady=(10, 2))
+        ctk.CTkLabel(hdr, text=f"Data/Hora: {meta['data']}   |   Mapa: {meta['mapa']}   |   Dificuldade: {meta['dif']}", font=("Segoe UI", 12), text_color="#D5D8DC").pack(anchor="w", padx=14, pady=2)
+        ctk.CTkLabel(hdr, text=f"Exercito: {meta['cor']} vs {meta['bots']}   |   Construidas: {fim_info['construidas']}   |   Perdidas: {fim_info['perdidas']}   |   Inimigos Abatidos: {fim_info['abatidos']}   |   Bandeiras: {fim_info['flags_cap']} conquistas / {fim_info['flags_tot']} no mapa", font=("Segoe UI", 12, "bold"), text_color="#F4D03F").pack(anchor="w", padx=14, pady=(2, 10))
+
+        sc = ctk.CTkScrollableFrame(top, fg_color="#14171D", border_width=1, border_color="#343B46")
+        sc.pack(fill="both", expand=True, padx=14, pady=6)
+        if not eventos:
+            ctk.CTkLabel(sc, text="Nenhum evento detalhado registrado nesta sessao.", text_color="#BDC3C7").pack(pady=20)
+        for ts, tag, desc in eventos[-120:]:
+            row = ctk.CTkFrame(sc, fg_color="#1C2129", corner_radius=4)
+            row.pack(fill="x", padx=6, pady=3)
+            ctk.CTkLabel(row, text=f"[{ts}]", width=62, anchor="w", font=("Consolas", 11, "bold"), text_color="#AAB7B8").pack(side="left", padx=(8, 2), pady=4)
+            ctk.CTkLabel(row, text=f"[{tag}]", width=92, anchor="w", font=("Consolas", 11, "bold"), text_color=cores_tag.get(tag, "#EAECEE")).pack(side="left", padx=4, pady=4)
+            ctk.CTkLabel(row, text=desc, anchor="w", font=("Segoe UI", 12), text_color="#EAECEE").pack(side="left", fill="x", expand=True, padx=(0, 8))
+
+        rod = ctk.CTkFrame(top, fg_color="transparent")
+        rod.pack(fill="x", padx=14, pady=(6, 12))
+        ctk.CTkButton(rod, text="Abrir Log Tecnico Bruto (.log)", width=210, fg_color="#283747", hover_color="#34495E", command=lambda: subprocess.Popen(["notepad.exe", log_path])).pack(side="left")
+        ctk.CTkButton(rod, text="Fechar", width=120, fg_color="#9A7D0A", hover_color="#B7950B", command=top.destroy).pack(side="right")
+
+    def abrir_editor(self):
+        info = self.mapas_disponiveis.get(self.cb_mapas.get())
+        arq = info["arq"] if info else "p02_bb_orig01.map"
+        mp = self._resolver_caminho_mapa(arq)
+        self.raw_minimaps.clear()
+        lang = self.progresso.get("idioma", "PT-BR")
+        env_clean = {k: v for k, v in os.environ.items() if k != "SDL_VIDEODRIVER"}
+        if getattr(sys, "frozen", False):
+            cmd = [sys.executable, "--map-editor"]
+        else:
+            py_ed = os.path.join(os.path.dirname(os.path.abspath(__file__)), "z95_map_editor.py")
+            cmd = [sys.executable, py_ed]
+        if os.path.exists(mp):
+            cmd.append(mp)
+        cmd += ["--lang", lang, "--game-dir", self.game_dir]
+        subprocess.Popen(cmd, cwd=self.game_dir, env=env_clean)
+
+    def _short_path(self, p):
+        import ctypes
+        buf = ctypes.create_unicode_buffer(512)
+        if ctypes.windll.kernel32.GetShortPathNameW(p, buf, 512):
+            return buf.value
+        return p
+
+    def _ao_trocar_mecanica(self, escolha):
+        self.progresso["mecanica"] = escolha
+        self.salvar_progresso()
+
+    def abrir_editor_parametros(self):
+        from z95_mechanics_editor import abrir_editor_mecanicas
+        abrir_editor_mecanicas(self, self.game_dir, self.data_dir, on_save_cb=lambda: (self.cb_mec.set("Personalizado"), self._ao_trocar_mecanica("Personalizado")))
+
+    def abrir_gerador_mapa(self):
+        from z95_map_gen_ui import abrir_modal_gerador
+        abrir_modal_gerador(self)
+
+    def gerar_settings_dificuldade(self):
+        if not os.path.exists(self.default_cfg): return False
+        from z95_mechanics_editor import carregar_default_settings, aplicar_preset_dos
+        base_itens = carregar_default_settings(self.game_dir)
+        mec = self.cb_mec.get() if hasattr(self, "cb_mec") else "Zod Padrao"
+        base_map = aplicar_preset_dos(base_itens) if "1996" in mec else dict(base_itens)
+        if mec not in (self.t("mec_zod"), "Zod Padrao") and "1996" not in mec and os.path.exists(os.path.join(self.data_dir, "custom_mechanics.json")):
+            try: base_map.update(json.load(open(os.path.join(self.data_dir, "custom_mechanics.json"), encoding="utf-8")))
+            except Exception: pass
+        vals = self.cb_dif.cget("values"); d_idx = vals.index(self.cb_dif.get()) if self.cb_dif.get() in vals else 0
+        mb, ms, agro = [(1.0, 1.0, 40), (1.35, 0.85, 30), (0.70, 1.20, 95), (0.40, 1.35, 110)][d_idx]
+        linhas = []
+        for linha in open(self.default_cfg, "r", encoding="ascii", errors="ignore"):
+            s = linha.strip()
+            if not s or s.startswith("#") or "=" not in s: linhas.append(linha); continue
+            k = s.split("=", 1)[0].strip(); vs = base_map.get(k, s.split("=", 1)[1].strip())
+            if ".build_time" in k: linhas.append(f"{k}={max(5, int(float(vs) * mb))}\n")
+            elif ".move_speed" in k and float(vs) > 0: linhas.append(f"{k}={max(1, int(float(vs) * ms))}\n")
+            elif k == "global.global.agro_distance": linhas.append(f"{k}={int(float(vs) * (agro / 40.0))}\n")
+            else: linhas.append(f"{k}={vs}\n")
+        open(self.custom_cfg, "w", encoding="ascii").writelines(linhas)
+        return True
+
+    def _usando_sdl3(self):
+        return bool(getattr(self, "sdl3_exe_path", "")) and hasattr(self, "cb_engine") and "SDL3" in self.cb_engine.get()
+    def _ao_trocar_engine(self):
+        if self._usando_sdl3():
+            self.chk_cursor.configure(text="Mouse 1996"); self.chk_cursor.select()
+            self.chk_noopengl.configure(text="Suavizacao (Y)"); self.chk_noopengl.select()
+            self.chk_nosound.configure(text="Scanlines CRT"); self.chk_nosound.deselect()
+        else:
+            self.chk_cursor.configure(text=self.t("cur")); self.chk_cursor.deselect()
+            self.chk_noopengl.configure(text=self.t("noogl")); self.chk_noopengl.deselect()
+            self.chk_nosound.configure(text=self.t("nosnd")); self.chk_nosound.deselect()
+    def _montar_env_engine(self):
+        env = os.environ.copy()
+        env.pop("SDL_VIDEODRIVER", None)
+        if self._usando_sdl3():
+            env["ZOD_DATA"] = self.game_dir
+            env["ZOD_CLASSIC_MOUSE"] = "1" if self.chk_cursor.get() == 1 else "0"
+            env["ZOD_SMOOTH"] = "1" if self.chk_noopengl.get() == 1 else "0"
+            env["ZOD_SCANLINES"] = "1" if self.chk_nosound.get() == 1 else "0"
+        return env
+    def _flag_dif_sdl3(self):
+        vals = self.cb_dif.cget("values")
+        idx = vals.index(self.cb_dif.get()) if self.cb_dif.get() in vals else 0
+        return ["normal", "easy", "hard", "expert"][min(idx, 3)]
+
+    def _posicionar_janela_jogo(self, pid, mx, my, mw, mh, fullscreen):
+        import ctypes, ctypes.wintypes
+        u32 = ctypes.windll.user32
+        hwnds = []
+        @ctypes.WINFUNCTYPE(ctypes.wintypes.BOOL, ctypes.wintypes.HWND, ctypes.wintypes.LPARAM)
+        def _cb(hwnd, lparam):
+            if u32.IsWindowVisible(hwnd):
+                p_id = ctypes.wintypes.DWORD()
+                u32.GetWindowThreadProcessId(hwnd, ctypes.byref(p_id))
+                if p_id.value == pid:
+                    hwnds.append(hwnd)
+            return True
+        u32.EnumWindows(_cb, 0)
+        for h in hwnds:
+            if fullscreen:
+                u32.SetWindowPos(h, 0, int(mx), int(my), int(mw), int(mh), 0x0040)
+            else:
+                rc = ctypes.wintypes.RECT()
+                u32.GetWindowRect(h, ctypes.byref(rc))
+                ww, wh = max(640, rc.right - rc.left), max(480, rc.bottom - rc.top)
+                nx = int(mx + max(0, (mw - ww) // 2))
+                ny = int(my + max(0, (mh - wh) // 2))
+                u32.SetWindowPos(h, 0, nx, ny, ww, wh, 0x0040)
+
+    def executar_partida_monitorada(self, mapa_arq):
+        import ctypes, socket, struct, threading
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        mx, my, mw, mh = self.obter_monitor_ativo()
+        def _set_taskbar(visivel):
+            try:
+                cmd = 5 if visivel else 0
+                for cls in ("Shell_TrayWnd", "Shell_SecondaryTrayWnd"):
+                    h = user32.FindWindowW(cls, None)
+                    if h: user32.ShowWindow(h, cmd)
+            except Exception:
+                pass
+        _set_taskbar(True)
+        cor_jog = next(iter(self.cb_cor.get().split()))
+        inimigas = [c for c in ["red", "blue", "green", "yellow"] if c != cor_jog]
+        qtd_bots = int(next(iter(self.cb_bots.get().split())))
+        bots_ativos = inimigas[:qtd_bots]
+        nome = self.ent_nome.get().strip() or "Commander"
+        has_cfg = self.gerar_settings_dificuldade()
+
+        for _ex in ("zod_engine.exe", "zod.exe"):
+            subprocess.run(["taskkill", "/F", "/IM", _ex], creationflags=0x08000000, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        use_s3 = self._usando_sdl3(); active_exe = self.sdl3_exe_path if use_s3 else self.exe_path; eng_cwd = os.path.dirname(active_exe) if use_s3 else self.game_dir; eng_env = self._montar_env_engine()
+        srv_args = [active_exe, "-d", "-m", self._rel_mapa_engine(mapa_arq)]
+        if use_s3: srv_args.extend(["-D", self._flag_dif_sdl3()])
+        s3_bmap = {"red": "blue", "blue": "red", "green": "green", "yellow": "yellow"}
+        for b in bots_ativos: srv_args.extend(["-b", s3_bmap.get(b, b) if use_s3 else b])
+        if has_cfg: srv_args.extend(["-z", "launcher_settings.txt"])
+
+        log_path = os.path.join(self.data_dir, "batalha_debug_sdl3.log" if self._usando_sdl3() else "batalha_debug_sdl12.log")
+        lf = open(log_path, "w", encoding="utf-8", errors="ignore")
+        _dt_ini = time.strftime("%d/%m/%Y %H:%M:%S")
+        _dif_lbl = self.cb_dif.get()
+        _bots_lbl = ", ".join(b.upper() for b in bots_ativos) if bots_ativos else "Nenhum (PvP)"
+        _tot_flags, _ini_flags = 0, 0
+        try:
+            from z95_map_core import ZodMap, OBJ_MAP_ITEM
+            _zm = ZodMap.load(self._resolver_caminho_mapa(mapa_arq))
+            _tm_id = {"red": 1, "blue": 2, "green": 3, "yellow": 4}.get(cor_jog.lower(), 1)
+            _fls = [o for o in _zm.objects if o.otype == OBJ_MAP_ITEM and o.oid == 0]
+            _tot_flags = len(_fls)
+            _ini_flags = sum(1 for o in _fls if o.owner == _tm_id)
+        except Exception:
+            pass
+        lf.write(f"[META] data={_dt_ini} | mapa={mapa_arq} | dif={_dif_lbl} | cor={cor_jog.upper()} | bots={_bots_lbl} | tot_flags={_tot_flags} | ini_flags={_ini_flags}\n")
+        lf.write(f"SERVIDOR: {' '.join(srv_args)}\n--- MONITOR TCP ATIVO ---\n")
+        lf.flush()
+
+        srv_proc = subprocess.Popen(srv_args, cwd=eng_cwd, env=eng_env, stdout=lf, stderr=subprocess.STDOUT)
+        time.sleep(0.7 if use_s3 else 6.0)
+
+        stats = {"built": 0, "destroyed": 0, "enemy_kills": 0, "flags_cap": 0, "flags_cur": _ini_flags, "flags_tot": _tot_flags, "flag_ids": set(), "resultado": None, "fim_detectado": False, "t_ini": None, "t_fim": None, "meus_objs": set(), "meu_fort": None, "inimigo_forts": set()}
+        stop_proxy = False
+
+        def bridge(src, dst, direcao):
+            buf = b""
+            while not stop_proxy:
+                try:
+                    data = src.recv(4096)
+                    if not data: break
+                    dst.sendall(data)
+                    if direcao == "C->S" and len(data) >= 8:
+                        c_len, c_eid = struct.unpack("<II", data[:8])
+                        if c_eid == 38:
+                            if not stats["resultado"]: stats["resultado"] = "VITORIA"
+                            stats["fim_detectado"] = True
+                    if direcao == "S->C":
+                        low_raw = data.lower()
+                        if b"won" in low_raw or b"victory" in low_raw or b"game is end" in low_raw or b"game has ended" in low_raw:
+                            lf.write(f"\n[NET-END] Pacote: {low_raw}\n")
+                            lf.flush()
+                            if b"won" in low_raw or b"victory" in low_raw:
+                                if any(b.encode() in low_raw for b in bots_ativos):
+                                    stats["resultado"] = "DERROTA"
+                                elif cor_jog.encode() in low_raw:
+                                    stats["resultado"] = "VITORIA"
+                            if not stats["fim_detectado"]:
+                                stats["fim_detectado"] = True
+                        buf += data
+                        while len(buf) >= 8:
+                            dlen, eid = struct.unpack("<II", buf[:8])
+                            if eid > 200 or dlen > 65536:
+                                buf = buf[1:]
+                                continue
+                            total = 8 + dlen
+                            if len(buf) < total: break
+                            payload = buf[8:total]
+                            team_map = {"red": 1, "blue": 2, "green": 3, "yellow": 4}
+                            my_tid = team_map.get(cor_jog.lower(), 1)
+                            t_ref = stats["t_ini"] or inicio_proxy
+                            elapsed_srv = time.time() - t_ref
+
+                            # Desempacota sub-eventos caso seja pacote lote (eid=24) usando [size, pack_id]
+                            sub_evts = []
+                            if eid == (29 if use_s3 else 24) and dlen >= 8:
+                                sp = 0
+                                while sp + 8 <= dlen:
+                                    sdlen, seid = struct.unpack("<II", payload[sp:sp+8])
+                                    if seid > 200 or sp + 8 + sdlen > dlen: break
+                                    sub_evts.append((seid, sdlen, payload[sp+8:sp+8+sdlen]))
+                                    sp += 8 + sdlen
+                            else:
+                                sub_evts.append((eid, dlen, payload))
+
+                            for seid, sdlen, spay in sub_evts:
+                                _mm = int(max(0, elapsed_srv)) // 60
+                                _ss = int(max(0, elapsed_srv)) % 60
+                                _ts = f"{_mm:02d}:{_ss:02d}"
+                                if use_s3 and seid in (18, 69) and not stats["fim_detectado"]:
+                                    if sdlen >= 4:
+                                        w_tid = struct.unpack("<I", spay[:4])[0]
+                                        if seid == 18 and 1 <= w_tid <= 4:
+                                            stats["resultado"] = "VITORIA" if w_tid == my_tid else "DERROTA"
+                                        elif seid == 69 and 1 <= w_tid <= 4:
+                                            stats["resultado"] = "DERROTA" if w_tid == my_tid else "VITORIA"
+                                    if not stats["resultado"]:
+                                        stats["resultado"] = "VITORIA"
+                                    stats["fim_detectado"] = True
+                                    lf.write(f"[LOG|{_ts}|DESFECHO] Fim de partida detectado (ev={seid} | res={stats['resultado']})\n")
+                                    lf.flush()
+                                if stats["fim_detectado"] or sdlen < 4:
+                                    continue
+                                if seid == 6 and sdlen >= 20:
+                                    ox_p, oy_p, ow_p, ot_p, oi_p, ref_id = struct.unpack("<iiiBBxxi", spay[:20])
+                                    if ot_p == 7 and oi_p == 0:
+                                        stats["flag_ids"].add(ref_id)
+                                    if ot_p == 2 and oi_p in (0, 1):
+                                        if ow_p == my_tid: stats["meu_fort"] = ref_id
+                                        elif ow_p > 0: stats["inimigo_forts"].add(ref_id)
+                                    if ow_p == my_tid:
+                                        stats["meus_objs"].add(ref_id)
+                                        if elapsed_srv > 3.5 and ot_p in (3, 4, 5):
+                                            stats["built"] += 1
+                                            lf.write(f"[LOG|{_ts}|PRODUCAO] Nova unidade recrutada/produzida (ID #{ref_id} | Total construidas: {stats['built']})\n")
+                                            lf.flush()
+                                elif seid == 14 and sdlen >= 8 and elapsed_srv > 3.5:
+                                    ref_id, new_ow = struct.unpack("<iI", spay[:8])
+                                    if ref_id in stats["flag_ids"]:
+                                        if new_ow == my_tid and ref_id not in stats["meus_objs"]:
+                                            stats["meus_objs"].add(ref_id)
+                                            stats["flags_cap"] += 1
+                                            stats["flags_cur"] = min(max(stats["flags_tot"], stats["flags_cur"] + 1), stats["flags_cur"] + 1)
+                                            lf.write(f"[LOG|{_ts}|TERRITORIO] Bandeira conquistada! (+1 | Conquistadas: {stats['flags_cap']} | Total mapa: {stats['flags_tot']})\n")
+                                            lf.flush()
+                                        elif new_ow != my_tid and ref_id in stats["meus_objs"]:
+                                            stats["meus_objs"].discard(ref_id)
+                                            stats["flags_cur"] = max(0, stats["flags_cur"] - 1)
+                                            lf.write(f"[LOG|{_ts}|TERRITORIO] Bandeira perdida para o inimigo! (Atual: {stats['flags_cur']}/{stats['flags_tot']})\n")
+                                            lf.flush()
+                                elif seid in (16, 21) and elapsed_srv > 3.5:
+                                    ref_id = struct.unpack("<i", spay[:4])[0]
+                                    if ref_id == stats["meu_fort"]:
+                                        stats["resultado"] = "DERROTA"; stats["fim_detectado"] = True
+                                    elif ref_id in stats["inimigo_forts"]:
+                                        stats["resultado"] = "VITORIA"; stats["fim_detectado"] = True
+                                    if ref_id in stats["meus_objs"]:
+                                        stats["meus_objs"].discard(ref_id)
+                                        stats["destroyed"] += 1
+                                        lf.write(f"[LOG|{_ts}|BAIXA] Unidade do seu exercito perdida em combate (ID #{ref_id} | Total perdidas: {stats['destroyed']})\n")
+                                        lf.flush()
+                                    elif ref_id not in stats["flag_ids"]:
+                                        stats["enemy_kills"] += 1
+                                        lf.write(f"[LOG|{_ts}|COMBATE] Alvo/estrutura inimiga destruida (ID #{ref_id} | Inimigos abatidos: {stats['enemy_kills']})\n")
+                                        lf.flush()
+                            buf = buf[total:]
+                except Exception:
+                    break
+
+        def _posicionar_cli(pid):
+            user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+            user32.FindWindowW.restype = wintypes.HWND
+            user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint]
+            for _ in range(160):
+                time.sleep(0.08)
+                hw = user32.FindWindowW(None, "Zod Engine")
+                if hw:
+                    rc = wintypes.RECT()
+                    user32.GetWindowRect(hw, ctypes.byref(rc))
+                    ww, wh = max(640, rc.right - rc.left), max(480, rc.bottom - rc.top)
+                    nx = int(mx + max(0, (mw - ww) // 2))
+                    ny = int(my + max(0, (mh - wh) // 2))
+                    user32.ShowWindow(hw, 9)
+                    if use_s3 and not getattr(self, "_modo_janela", False):
+                        mf = [int(v) for v in os.environ.get("Z95_MON_FULL", f"{mx},{my},{mw},{mh}").split(",")]
+                        st_w = user32.GetWindowLongW(hw, -16)
+                        user32.SetWindowLongW(hw, -16, st_w & ~0x00C40000)
+                        user32.SetWindowPos(hw, wintypes.HWND(-1), mf[0], mf[1], mf[2], mf[3], 0x0060)
+                        user32.SetWindowPos(hw, wintypes.HWND(-2), mf[0], mf[1], mf[2], mf[3], 0x0040)
+                    else:
+                        user32.SetWindowPos(hw, wintypes.HWND(-1), nx, ny, 0, 0, 0x0041)
+                        user32.SetWindowPos(hw, wintypes.HWND(-2), nx, ny, 0, 0, 0x0041)
+                    user32.SetForegroundWindow(hw)
+                    break
+
+        proxy_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        proxy_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        bind_ip = "0.0.0.0" if self.tipo_jogo.get() == "host" else "127.0.0.2"
+        # Em modo Host, usa porta 8001 no proxy ou deixa servidor direto na 8000 para maxima compatibilidade LAN/VM
+        if self.tipo_jogo.get() == "host":
+            proxy_sock.close()
+            cli_args = [self.exe_path, "-c", "127.0.0.1", "-r", self.resolver_resolucao_jogo(mw, mh)[0], "-n", nome, "-t", cor_jog]
+            if has_cfg: cli_args.extend(["-z", self._short_path(self.custom_cfg)])
+            if self.chk_win.get() == 1: cli_args.append("-w")
+            if self.chk_nomusic.get() == 1: cli_args.append("-u")
+            if self.chk_cursor.get() == 1: cli_args.append("-k")
+            if self.chk_noopengl.get() == 1: cli_args.append("-o")
+            if self.chk_nosound.get() == 1: cli_args.append("-s")
+            try:
+                cli_proc = subprocess.Popen(cli_args, cwd=eng_cwd, env=eng_env, stdout=lf, stderr=subprocess.STDOUT)
+                threading.Thread(target=_posicionar_cli, args=(cli_proc.pid,), daemon=True).start()
+                cli_proc.wait()
+            finally:
+                try: srv_proc.kill()
+                except Exception: pass
+                lf.close()
+            return "ABANDONADO", "00:00", 0, 0, "N/A", 0
+        srv_port = 2137 if use_s3 else 8000
+        proxy_sock.bind((bind_ip, srv_port))
+        proxy_sock.listen(5)
+
+        inicio_proxy = time.time()
+        def accept_loop():
+            while not stop_proxy:
+                try:
+                    proxy_sock.settimeout(0.4)
+                    cli, _ = proxy_sock.accept()
+                    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                    srv.connect(("127.0.0.1", srv_port))
+                    if stats["t_ini"] is None:
+                        stats["t_ini"] = time.time()
+                        if use_s3:
+                            def _silenciar_bot_jogador(s_ref, team_s):
+                                tid_map = {"red": 1, "blue": 2, "green": 3, "yellow": 4}
+                                tid_v = tid_map.get(team_s.lower(), 1)
+                                bot_tids = [tid_map[b.lower()] for b in bots_ativos if b.lower() in tid_map]
+                                for esp in (0.4, 1.0, 2.0):
+                                    time.sleep(esp)
+                                    try:
+                                        s_ref.sendall(struct.pack("<IIi", 4, 81, tid_v))
+                                        for bt in bot_tids:
+                                            s_ref.sendall(struct.pack("<IIi", 4, 80, bt))
+                                    except Exception:
+                                        break
+                            threading.Thread(target=_silenciar_bot_jogador, args=(srv, cor_jog), daemon=True).start()
+                    threading.Thread(target=bridge, args=(cli, srv, "C->S"), daemon=True).start()
+                    threading.Thread(target=bridge, args=(srv, cli, "S->C"), daemon=True).start()
+                except Exception:
+                    pass
+
+        threading.Thread(target=accept_loop, daemon=True).start()
+
+        cli_args = [active_exe, "-c", "127.0.0.2", "-n", nome, "-t", cor_jog]
+        if not (use_s3 and self.res.get().startswith("Auto")):
+            cli_args.extend(["-r", self.resolver_resolucao_jogo(mw, mh)[0]])
+        if self.chk_win.get() == 1 or use_s3:
+            cli_args.append("-w")
+        if has_cfg: cli_args.extend(["-z", "launcher_settings.txt"])
+        if self.chk_nomusic.get() == 1: cli_args.append("-u")
+        if not use_s3:
+            if self.chk_cursor.get() == 1: cli_args.append("-k")
+            if self.chk_noopengl.get() == 1: cli_args.append("-o")
+            if self.chk_nosound.get() == 1: cli_args.append("-s")
+
+        inicio = time.time()
+
+        try:
+            cli_proc = subprocess.Popen(cli_args, cwd=eng_cwd, env=eng_env, stdout=lf, stderr=subprocess.STDOUT); threading.Thread(target=_posicionar_cli, args=(cli_proc.pid,), daemon=True).start()
+            _cortina_oculta = False
+            while cli_proc.poll() is None:
+                if not _cortina_oculta and stats["t_ini"] is not None and (time.time() - stats["t_ini"]) > 0.6:
+                    _cortina_oculta = True
+                    try:
+                        if getattr(self, "_cortina_ref", None):
+                            self._cortina_ref.attributes("-topmost", False)
+                            self._cortina_ref.withdraw()
+                            self._cortina_ref.update()
+                        hc = getattr(self, "_cortina_hwnd", None)
+                        if hc: user32.ShowWindow(hc, 0)
+                    except Exception: pass
+                if use_s3 and not stats["fim_detectado"] and (time.time() - inicio) > 8.0:
+                    for dp in (os.path.join(eng_cwd, "zod_diag.log"), os.path.join(self.game_dir, "zod_diag.log")):
+                        if os.path.exists(dp):
+                            try:
+                                d_tail = open(dp, "rb").read()[-2000:].decode("utf-8", errors="ignore")
+                                if "END_GAME" in d_tail or "won" in d_tail.lower():
+                                    if not stats["resultado"]: stats["resultado"] = "VITORIA"
+                                    stats["fim_detectado"] = True
+                                    break
+                            except Exception:
+                                pass
+                if (user32.GetAsyncKeyState(0x78) & 0x8000) != 0:
+                    stats["resultado"] = "VITORIA"; stats["fim_detectado"] = True
+                elif (user32.GetAsyncKeyState(0x79) & 0x8000) != 0:
+                    stats["resultado"] = "DERROTA"; stats["fim_detectado"] = True
+                if stats["fim_detectado"]:
+                    if stats["t_fim"] is None: stats["t_fim"] = time.time()
+                    for _ in range(60):
+                        try: self.update()
+                        except Exception: pass
+                        time.sleep(0.1)
+                    try:
+                        hc = getattr(self, "_cortina_hwnd", None)
+                        if hc:
+                            user32.ShowWindow(hc, 5)
+                            user32.SetWindowPos(hc, wintypes.HWND(-1), 0, 0, 0, 0, 0x0043)
+                        if getattr(self, "_cortina_ref", None):
+                            self._cortina_ref.deiconify()
+                            self._cortina_ref.lift()
+                            self._cortina_ref.attributes("-topmost", True)
+                            self._cortina_ref.update()
+                    except Exception:
+                        pass
+                    time.sleep(0.08)
+                    cli_proc.terminate()
+                    break
+                try: self.update()
+                except Exception: pass
+                time.sleep(0.08)
+            lf.write(f"\n[CLI-EXIT] returncode={cli_proc.returncode}, fim_detectado={stats['fim_detectado']}, res={stats['resultado']}\n")
+            lf.flush()
+        finally:
+            stop_proxy = True
+            try: srv_proc.kill()
+            except Exception: pass
+            try: proxy_sock.close()
+            except Exception: pass
+            lf.close()
+
+        t0_real = stats["t_ini"] or inicio
+        t1_real = stats["t_fim"] or time.time()
+        dur = max(1, int(t1_real - t0_real))
+        tempo_str = f"{dur // 60:02d}:{dur % 60:02d}"
+        res = stats["resultado"] if stats["resultado"] else ("DERROTA" if (stats["fim_detectado"] and stats["flags_cur"] == 0 and len(stats["meus_objs"]) == 0) else ("VITORIA" if stats["fim_detectado"] else "ABANDONADO"))
+        const = stats["built"]
+        dest = stats["destroyed"]
+        kills = stats["enemy_kills"]
+        pat = calcular_patente(dur, self.cb_dif.get()) if res == "VITORIA" else "N/A"
+        try:
+            with open(log_path, "a", encoding="utf-8", errors="ignore") as lfa:
+                lfa.write(f"[FIM] resultado={res} | tempo={tempo_str} | construidas={const} | perdidas={dest} | abatidos={kills} | patente={pat}\n")
+        except Exception:
+            pass
+        return res, tempo_str, const, dest, pat, dur
+    def registrar_historico_partida(self, mapa_arq, titulo, res, tempo_s, pat, const, dest, dur):
+        hist = self.progresso.setdefault("historico", [])
+        hist.insert(0, {
+            "data": time.strftime("%d/%m/%Y %H:%M"),
+            "arq": mapa_arq,
+            "titulo": titulo,
+            "resultado": res,
+            "tempo": tempo_s,
+            "segundos": dur,
+            "patente": pat,
+            "dificuldade": self.cb_dif.get(),
+            "construidas": const,
+            "perdidas": dest
+        })
+        if len(hist) > 100:
+            del hist[100:]
+
+    def registrar_recorde_fase(self, mapa_arq, tempo_s, pat, const, dest, dur):
+        recordes = self.progresso.setdefault("recordes", {})
+        ant = recordes.get(mapa_arq)
+        seg_ant = ant.get("segundos") if ant else None
+        if ant and seg_ant is None and ":" in ant.get("tempo", ""):
+            try:
+                m, s = map(int, ant["tempo"].split(":"))
+                seg_ant = m * 60 + s
+            except Exception:
+                seg_ant = None
+        if seg_ant is None or dur < seg_ant:
+            recordes[mapa_arq] = {"tempo": tempo_s, "segundos": dur, "patente": pat, "dificuldade": self.cb_dif.get(), "construidas": const, "destruidas": dest}
+            return True
+        return False
+
+    def exibir_relatorio(self, titulo, res, tempo_s, const, dest, pat, novo_rec=False):
+        import pygame
+        tag_rec = " [NOVO RECORDE!]" if novo_rec else ""
+        self.lbl_relatorio.configure(text=self.t("rec_fmt").format(t=titulo, p=pat, df=self.cb_dif.get(), tm=tempo_s, c=const, d=dest) + tag_rec)
+        cor_jog = next(iter(self.cb_cor.get().split()))
+        fullscreen = (self.chk_win.get() != 1)
+        tit_mapa = {"VITORIA": self.t("rep_tit_v"), "DERROTA": self.t("rep_tit_d"), "ABANDONADO": self.t("rep_tit_a")}
+        textos_ui = {
+            "titulo": tit_mapa.get(res, self.t("rep_tit_a")),
+            "time_lbl": self.t("time_lbl"),
+            "new_rec_lbl": self.t("new_rec_lbl"),
+            "pat_lbl": self.t("pat_lbl"),
+            "built_lbl": self.t("built_lbl"),
+            "lost_lbl": self.t("lost_lbl"),
+            "btn_next": self.t("btn_next"),
+            "btn_retry": self.t("btn_retry"),
+            "btn_rec_retry": self.t("btn_rec_retry"),
+            "btn_menu": self.t("btn_menu"),
+            "btn_quit": self.t("btn_quit"),
+        }
+        def _ocultar_cortina():
+            try:
+                if getattr(self, "_cortina_ref", None):
+                    self._cortina_ref.attributes("-topmost", False)
+                    self._cortina_ref.withdraw()
+                    self._cortina_ref.update()
+            except Exception:
+                pass
+        def _mostrar_cortina():
+            try:
+                if getattr(self, "_cortina_ref", None):
+                    self._cortina_ref.deiconify()
+                    self._cortina_ref.lift()
+                    self._cortina_ref.update()
+            except Exception:
+                pass
+        try:
+            if getattr(self, "_cortina_ref", None):
+                self._cortina_ref.attributes("-topmost", False); self._cortina_ref.deiconify(); self._cortina_ref.lift(); self._cortina_ref.update()
+        except Exception:
+            pass
+        acao = exibir_cena_pos_batalha(self.game_dir, fullscreen, res, cor_jog, titulo, tempo_s, pat, novo_rec, textos_ui, on_ready=_ocultar_cortina, construidas=const, perdidas=dest, on_before_close=_mostrar_cortina)
+        try:
+            if acao in ("proxima", "repetir") and getattr(self, "_cortina_ref", None):
+                self._cortina_ref.deiconify()
+                self._cortina_ref.lift()
+                self._cortina_ref.update()
+        except Exception:
+            pass
+        try:
+            pygame.display.quit()
+        except Exception:
+            pass
+        return acao
+
+    def sincronizar_vozes_idioma(self):
+        import shutil
+        lang = self.progresso.get("idioma", "PT-BR")
+        base_lang = os.path.join(self.game_dir, "assets", "sounds_lang")
+        dir_en = os.path.join(base_lang, "EN")
+        dir_alvo = os.path.join(base_lang, lang)
+        dest_dir = os.path.join(self.game_dir, "assets", "sounds")
+        if not os.path.exists(dir_en) or not os.path.exists(dest_dir):
+            return
+        # Restaura base EN primeiro (fallback garantido) e aplica o idioma selecionado se existir
+        for fn in os.listdir(dir_en):
+            src = os.path.join(dir_en, fn)
+            if os.path.isfile(src):
+                try: shutil.copy2(src, os.path.join(dest_dir, fn))
+                except Exception: pass
+        if lang != "EN" and os.path.exists(dir_alvo):
+            for fn in os.listdir(dir_alvo):
+                src = os.path.join(dir_alvo, fn)
+                if os.path.isfile(src):
+                    try: shutil.copy2(src, os.path.join(dest_dir, fn))
+                    except Exception: pass
+
+    def iniciar(self):
+        try: self.update_idletasks()
+        except Exception: pass
+        self._mon_capturado = None
+        self._mon_capturado = self.obter_monitor_ativo()
+        self._videos_ativos = (self.chk_videos.get() == 1)
+        self._modo_janela = (self.chk_win.get() == 1)
+        self._dif_atual = self.cb_dif.get()
+        self._cor_atual = next(iter(self.cb_cor.get().split()))
+        self._idioma_atual = self.progresso.get("idioma", "PT-BR")
+        self.sincronizar_vozes_idioma()
+        if not os.path.exists(self.exe_path):
+            messagebox.showerror("Erro", "zod_engine.exe nao encontrado!"); return
+
+        if self.tipo_jogo.get() == "join":
+            mx, my, mw, mh = self.obter_monitor_ativo()
+            ip_alvo = self.ent_ip.get().strip() or "127.0.0.1"
+            cor_jog = next(iter(self.cb_cor.get().split()))
+            nome = self.ent_nome.get().strip() or "Commander"
+            args = [self.exe_path, "-c", ip_alvo, "-r", self.resolver_resolucao_jogo(mw, mh)[0], "-n", nome, "-t", cor_jog]
+            if self.chk_win.get() == 1: args.append("-w")
+            if self.chk_nomusic.get() == 1: args.append("-u")
+            if self.chk_cursor.get() == 1: args.append("-k")
+            if self.chk_noopengl.get() == 1: args.append("-o")
+            if self.chk_nosound.get() == 1: args.append("-s")
+            self.withdraw(); subprocess.run(args, cwd=self.game_dir); self.deiconify(); return
+
+        cortina = ctk.CTkToplevel(self); self._cortina_ref = cortina
+        try: cortina.transient(None)
+        except Exception: pass
+        cortina.configure(fg_color="#000000")
+        mx, my, mw, mh = self.obter_monitor_ativo()
+        os.environ["Z95_MON_RECT"] = f"{mx},{my},{mw},{mh}"
+        if self.chk_win.get() != 1:
+            cortina.overrideredirect(True)
+            cortina.attributes("-topmost", False)
+            mf = [int(x) for x in os.environ.get("Z95_MON_FULL", f"{mx},{my},{mw},{mh}").split(",")]
+            cortina.geometry(f"{mf[2]}x{mf[3]}+{mf[0]}+{mf[1]}")
+        else:
+            cortina.geometry("800x600")
+            cortina.resizable(False, False)
+        self.withdraw()
+        cortina.deiconify()
+        if not self._usando_sdl3():
+            cortina.lift()
+        cortina.update()
+        try:
+            self._cortina_hwnd = ctypes.windll.user32.GetParent(cortina.winfo_id()) or cortina.winfo_id()
+        except Exception:
+            self._cortina_hwnd = None
+
+        try:
+            if self.modo.get() == "fase" or self.tipo_jogo.get() == "host":
+                todas_chaves = list(self.mapas_disponiveis.keys())
+                chave_atual = self.cb_mapas.get()
+                idx_m = todas_chaves.index(chave_atual) if chave_atual in todas_chaves else 0
+                while 0 <= idx_m < len(todas_chaves):
+                    info = self.mapas_disponiveis[todas_chaves[idx_m]]
+                    if self.tipo_jogo.get() != "join" and (not info or not info["liberado"]):
+                        messagebox.showwarning("Fase Bloqueada", "Venca as missoes anteriores ou ative o 'Modo Livre'."); break
+                    if info.get("intro_vids"):
+                        self.tocar_videos(info["intro_vids"])
+                        try:
+                            cortina.deiconify()
+                            if not self._usando_sdl3():
+                                cortina.lift(); cortina.attributes("-topmost", True)
+                            cortina.update()
+                        except Exception: pass
+                    res, tempo_s, const, dest, pat, dur = self.executar_partida_monitorada(info["arq"])
+                    if res == "VITORIA":
+                        if info.get("win_vids"):
+                            self.tocar_videos(info["win_vids"])
+                        novo_rec = self.registrar_recorde_fase(info["arq"], tempo_s, pat, const, dest, dur)
+                        if info["idx"] >= 0:
+                            self.progresso["max_fase"] = max(self.progresso.get("max_fase", 0), min(info["idx"] + 1, len(CAMPANHA_FASES) - 1))
+                            if info["idx"] + 1 >= len(CAMPANHA_FASES):
+                                self.progresso["zerado"] = True
+                        self.salvar_progresso()
+                        self.atualizar_lista_mapas()
+                        todas_chaves = list(self.mapas_disponiveis.keys())
+                        self.registrar_historico_partida(info["arq"], info["titulo"], res, tempo_s, pat, const, dest, dur); acao = self.exibir_relatorio(info["titulo"], "VITORIA", tempo_s, const, dest, pat, novo_rec)
+                        if acao == "proxima": idx_m += 1
+                        elif acao == "sair": self.ao_fechar_janela()
+                        elif acao != "repetir": break
+                    elif res == "DERROTA":
+                        if info.get("lost_vids"):
+                            self.tocar_videos(info["lost_vids"])
+                        self.registrar_historico_partida(info["arq"], info["titulo"], res, tempo_s, pat, const, dest, dur); acao = self.exibir_relatorio(info["titulo"], "DERROTA", tempo_s, const, dest, pat, False)
+                        if acao == "sair": self.ao_fechar_janela()
+                        elif acao != "repetir": break
+                    else:
+                        self.registrar_historico_partida(info["arq"], info["titulo"], res, tempo_s, pat, const, dest, dur); acao = self.exibir_relatorio(info["titulo"], "ABANDONADO", tempo_s, const, dest, pat, False)
+                        if acao == "sair": self.ao_fechar_janela()
+                        elif acao != "repetir": break
+            else:
+                idx = self.progresso.get("max_fase", 0)
+                if idx >= len(CAMPANHA_FASES): idx = 0
+                while 0 <= idx < len(CAMPANHA_FASES):
+                    mapa_arq, titulo, _, intro, win, lost = CAMPANHA_FASES[idx]
+                    if intro:
+                        self.tocar_videos(intro)
+                        try:
+                            cortina.deiconify()
+                            if not self._usando_sdl3():
+                                cortina.lift(); cortina.attributes("-topmost", True)
+                            cortina.update()
+                        except Exception: pass
+                    res, tempo_s, const, dest, pat, dur = self.executar_partida_monitorada(mapa_arq)
+                    if res == "VITORIA":
+                        if win: self.tocar_videos(win)
+                        novo_rec = self.registrar_recorde_fase(mapa_arq, tempo_s, pat, const, dest, dur)
+                        idx += 1
+                        self.progresso["max_fase"] = max(self.progresso.get("max_fase", 0), min(idx, len(CAMPANHA_FASES) - 1))
+                        if idx >= len(CAMPANHA_FASES): self.progresso["zerado"] = True
+                        self.salvar_progresso()
+                        self.registrar_historico_partida(mapa_arq, titulo, res, tempo_s, pat, const, dest, dur); acao = self.exibir_relatorio(titulo, "VITORIA", tempo_s, const, dest, pat, novo_rec)
+                        if acao == "sair": self.ao_fechar_janela()
+                        elif acao == "repetir": idx -= 1
+                        elif acao != "proxima": break
+                    elif res == "DERROTA":
+                        if lost: self.tocar_videos(lost)
+                        self.registrar_historico_partida(mapa_arq, titulo, res, tempo_s, pat, const, dest, dur); acao = self.exibir_relatorio(titulo, "DERROTA", tempo_s, const, dest, pat, False)
+                        if acao == "sair": self.ao_fechar_janela()
+                        elif acao != "repetir": break
+                    else:
+                        self.registrar_historico_partida(mapa_arq, titulo, res, tempo_s, pat, const, dest, dur); acao = self.exibir_relatorio(titulo, "ABANDONADO", tempo_s, const, dest, pat, False)
+                        if acao == "sair": self.ao_fechar_janela()
+                        elif acao != "repetir": break
+        finally:
+            try: cortina.destroy()
+            except Exception: pass
+            self.atualizar_lista_mapas(); self.deiconify()
+
+if __name__ == "__main__":
+    if "--ui-designer" in sys.argv:
+        import z95_ui_designer
+        sys.exit(0)
+    ZodVisualLauncher().mainloop()
+
+
